@@ -111,6 +111,13 @@ decisions or as a substitute for a certified lightning-detection feed.
 
 ## Local analysis tools
 
+The StormAnalyzer implementation also has a dedicated copy in
+[`storm_model/`](./storm_model/), including its calculations, profile
+diagnostics, input schema, synthetic example and command-line runner. The
+original app and publisher modules remain in place. See the
+[model documentation](./storm_model/README.md) for its data flow, units and
+limitations. It is an experimental forecast post-processor, not an NWP model.
+
 The live-map sidebar includes a **Measure distance** tool. Activate it and click
 two points on the map to draw a straight-line great-circle measurement in
 kilometres; start another measurement to replace the previous one. This is a
