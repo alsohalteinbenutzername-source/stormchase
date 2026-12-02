@@ -947,6 +947,9 @@ def calculate_environment(
         "lfc":
             buoyancy_features["lfc"],
 
+        "dcape":
+            _hourly_optional_value(hourly, i, "dcape"),
+
         "stp":
             stp,
 
@@ -998,6 +1001,20 @@ def calculate_manual_storm(values: Mapping[str, float]) -> dict:
             raise ValueError(f"Manual input {field} must be finite.")
         parameters[field] = value
 
+    dcape_value = values.get("dcape")
+    if dcape_value is None:
+        parameters["dcape"] = None
+    else:
+        try:
+            dcape = float(dcape_value)
+        except (TypeError, ValueError) as error:
+            raise ValueError("Manual input dcape must be a number.") from error
+        if not math.isfinite(dcape):
+            raise ValueError("Manual input dcape must be finite.")
+        if dcape < 0.0:
+            raise ValueError("Manual input dcape must be non-negative.")
+        parameters["dcape"] = dcape
+
     analysis = analyze_storm(
         parameters["cape"],
         parameters["high_shear"],
@@ -1017,6 +1034,10 @@ def calculate_manual_storm(values: Mapping[str, float]) -> dict:
         low_level_lapse=parameters["low_level_lapse"],
         cape_0_3km=parameters["cape_0_3km"],
         lfc=parameters["lfc"],
+        mucape=parameters["mucape"],
+        mlcin=parameters["mlcin"],
+        effective_base_height=parameters["effective_base_height"],
+        dcape=parameters["dcape"],
     )
     analysis.update(calculate_spc_composites(
         mlcape=parameters["mlcape"],
@@ -1111,6 +1132,7 @@ def _storm_feature_arguments(environment):
         "low_level_lapse",
         "cape_0_3km",
         "lfc",
+        "dcape",
     )
     return {name: environment[name] for name in feature_names}
 

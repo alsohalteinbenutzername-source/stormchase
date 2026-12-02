@@ -519,6 +519,10 @@ def analyze_storm(
     low_level_lapse,
     cape_0_3km,
     lfc,
+    mucape=None,
+    mlcin=None,
+    effective_base_height=None,
+    dcape=None,
 ):
 
     supercell_score = 0
@@ -578,6 +582,48 @@ def analyze_storm(
     if not 0.0 <= srh_efficiency <= 1.0:
         raise ValueError("srh_efficiency must be between 0 and 1.")
 
+    optional_parameters = {}
+    for name, value in (
+        ("mucape", mucape),
+        ("mlcin", mlcin),
+        ("effective_base_height", effective_base_height),
+        ("dcape", dcape),
+    ):
+        if value is None:
+            optional_parameters[name] = None
+            continue
+        normalized_value = _finite_score_value(value)
+        if normalized_value is None:
+            raise ValueError(f"{name} must be a finite number.")
+        optional_parameters[name] = normalized_value
+
+    mucape = optional_parameters["mucape"]
+    mlcin = optional_parameters["mlcin"]
+    effective_base_height = optional_parameters["effective_base_height"]
+    dcape = optional_parameters["dcape"]
+    if dcape is not None and dcape < 0.0:
+        raise ValueError("dcape must be non-negative.")
+    elevated_hail_signal = (
+        cape <= 300.0
+        and mucape is not None
+        and mucape >= 1500.0
+        and mlcin is not None
+        and mlcin > -200.0
+        and effective_base_height is not None
+        and effective_base_height >= 1000.0
+    )
+    hail_cape = mucape if elevated_hail_signal else cape
+    low_topped_tornado_signal = (
+        500.0 <= cape <= 1200.0
+        and srh_0_1km >= 125.0
+        and shear_0_500m >= 10.0
+        and lcl <= 850.0
+        and 70.0 <= critical_angle <= 110.0
+        and cin >= -50.0
+        and lfc <= 1200.0
+        and cape_0_3km >= 150.0
+    )
+
     tornado_helicity = srh_0_1km
 
     risk += min(interpolate_cape_value([
@@ -598,7 +644,7 @@ def analyze_storm(
         (2000, 9),
         (3000, 10),
         (3700, 11)
-    ], cape), 10)
+    ], hail_cape), 10)
 
     damaging_wind_score += min(interpolate_cape_value([
         (0, 0),
@@ -792,19 +838,19 @@ def analyze_storm(
         supercell_score *= 0.40
         tornado_score *= 0.65
         damaging_wind_score *= 0.60
-        hail_score *= 0.40
+        hail_score *= 1.0 if elevated_hail_signal else 0.40
     elif cape <= 200:
         risk *= 0.35
         supercell_score *= 0.60
         tornado_score *= 0.75
         damaging_wind_score *= 0.70
-        hail_score *= 0.60
+        hail_score *= 1.0 if elevated_hail_signal else 0.60
     elif cape <= 300:
         risk *= 0.70
         supercell_score *= 0.75
         tornado_score *= 0.85
         damaging_wind_score *= 0.80
-        hail_score *= 0.75
+        hail_score *= 1.0 if elevated_hail_signal else 0.75
     elif cape <= 500:
         risk *= 0.90
         supercell_score *= 0.90
@@ -812,6 +858,56 @@ def analyze_storm(
         damaging_wind_score *= 0.90
         hail_score *= 0.90
 
+    dry_downburst_proxy = (
+        cape >= 1500.0
+        and cape_0_3km >= 80.0
+        and low_level_lapse >= 8.0
+        and rh <= 45.0
+        and temp - dewpoint >= 12.0
+        and lfc <= 3000.0
+        and cin >= -100.0
+    )
+    if dry_downburst_proxy:
+        damaging_wind_score += 10.0
+
+    capped_surface_environment = (
+        cape_0_3km < 50.0
+        and lfc > 3000.0
+        and cin <= -150.0
+        and lcl > 1200.0
+        and rh < 55.0
+    )
+    if capped_surface_environment:
+        hail_score *= 0.75
+        damaging_wind_score *= 0.75
+
+    dcape_wind_signal = (
+        dcape is not None
+        and dcape >= 1000.0
+        and cin > -150.0
+    )
+    moderate_dcape_wind_signal = (
+        dcape is not None
+        and 750.0 <= dcape < 1000.0
+        and cin > -150.0
+        and low_level_lapse >= 8.0
+        and cape_0_3km >= 100.0
+    )
+    heat_burst_wind_signal = (
+        dcape is not None
+        and dcape >= 1400.0
+        and cin > -160.0
+        and low_level_lapse >= 8.5
+        and rh <= 45.0
+        and temp - dewpoint >= 12.0
+        and cape_0_3km < 50.0
+    )
+    if (
+        dcape_wind_signal
+        or moderate_dcape_wind_signal
+        or heat_burst_wind_signal
+    ):
+        damaging_wind_score += 25.0
 
     if cape >= 300 and cin >= -30:
         risk += 5
@@ -841,6 +937,8 @@ def analyze_storm(
         cin,
     )
     tornado_score *= risk_weight * (0.55 + 0.45 * interaction_gate)
+    if low_topped_tornado_signal:
+        tornado_score = max(tornado_score, 50.0)
     hail_score = min(hail_score, 40) * 2
     damaging_wind_score = min(damaging_wind_score, 40) * 2
 

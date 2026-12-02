@@ -1703,6 +1703,7 @@ class StormRadarApp:
         fields = (
             ("cape", "CAPE (J/kg)", "2000"),
             ("cin", "CIN (J/kg)", "-50"),
+            ("dcape", "DCAPE (J/kg; 0 if unavailable)", "0"),
             ("temperature", "Temperature (°C)", "30"),
             ("dewpoint", "Dewpoint (°C)", "18"),
             ("humidity", "Humidity (%)", "70"),

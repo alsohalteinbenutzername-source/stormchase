@@ -104,6 +104,226 @@ class CalculateManualStormTests(unittest.TestCase):
 
         self.assertEqual(calculate_manual_storm({**self.values, **profile}), expected)
 
+    def test_detects_low_topped_tornado_environment(self) -> None:
+        values = {
+            **self.values,
+            "cape": 857,
+            "high_shear": 27.3,
+            "low_shear": 18,
+            "dewpoint": 14,
+            "srh": 177,
+            "cin": -9,
+            "lcl": 612,
+            "humidity": 73,
+            "temperature": 19,
+            "lapse": 7.9,
+            "srh_0_1km": 177,
+            "srh_0_3km": 300,
+            "srh_efficiency": 0.8,
+            "shear_0_500m": 12.9,
+            "critical_angle": 89,
+            "low_level_lapse": 8.8,
+            "cape_0_3km": 230,
+            "lfc": 745,
+        }
+
+        self.assertGreaterEqual(calculate_manual_storm(values)["tornado"], 50)
+
+    def test_uses_elevated_mucape_for_hail_scoring(self) -> None:
+        values = {
+            **self.values,
+            "cape": 69,
+            "high_shear": 52.5,
+            "low_shear": 29.8,
+            "dewpoint": 13,
+            "srh": 340,
+            "cin": -167,
+            "lcl": 981,
+            "humidity": 68,
+            "temperature": 19,
+            "lapse": 8.1,
+            "srh_0_1km": 340,
+            "srh_0_3km": 400,
+            "srh_efficiency": 0.7,
+            "shear_0_500m": 17.8,
+            "critical_angle": 88.5,
+            "low_level_lapse": 4.3,
+            "cape_0_3km": 10,
+            "lfc": 3092,
+            "mlcape": 306,
+            "mllcl": 1236,
+            "mlcin": -167,
+            "mucape": 2518,
+            "effective_bwd": 52.5,
+            "effective_base_height": 1731,
+        }
+        without_elevated_base = {
+            **values,
+            "effective_base_height": 0,
+        }
+
+        elevated = calculate_manual_storm(values)
+        surface_based = calculate_manual_storm(without_elevated_base)
+
+        self.assertGreaterEqual(elevated["hail"], 50)
+        self.assertGreater(elevated["hail"], surface_based["hail"])
+
+    def test_damps_hail_and_wind_with_a_strong_cap_and_no_surface_cape(self) -> None:
+        values = {
+            **self.values,
+            "cape": 3131,
+            "high_shear": 43.8,
+            "low_shear": 23.1,
+            "dewpoint": 19,
+            "srh": 240,
+            "cin": -227,
+            "lcl": 1896,
+            "humidity": 41,
+            "temperature": 34,
+            "lapse": 7.8,
+            "srh_0_1km": 240,
+            "srh_0_3km": 400,
+            "srh_efficiency": 0.7,
+            "shear_0_500m": 13.7,
+            "critical_angle": 89,
+            "low_level_lapse": 8.5,
+            "cape_0_3km": 17,
+            "lfc": 4432,
+            "mlcape": 2490,
+            "mllcl": 2143,
+            "mlcin": -238,
+            "mucape": 3338,
+            "dcape": 1500,
+            "effective_bwd": 43.8,
+            "effective_base_height": 0,
+        }
+
+        analysis = calculate_manual_storm(values)
+
+        self.assertLess(analysis["hail"], 50)
+        self.assertLess(analysis["wind"], 50)
+
+    def test_detects_dry_downburst_wind_environment(self) -> None:
+        values = {
+            **self.values,
+            "cape": 2585,
+            "high_shear": 31,
+            "low_shear": 16,
+            "dewpoint": 17,
+            "srh": 96,
+            "cin": -40,
+            "lcl": 2089,
+            "humidity": 37,
+            "temperature": 33,
+            "lapse": 7.8,
+            "srh_0_1km": 96,
+            "srh_0_3km": 180,
+            "srh_efficiency": 0.5,
+            "shear_0_500m": 7.6,
+            "critical_angle": 65,
+            "low_level_lapse": 8.8,
+            "cape_0_3km": 136,
+            "lfc": 2380,
+            "mlcape": 2236,
+            "mllcl": 2298,
+            "mlcin": -40,
+            "mucape": 2700,
+            "effective_bwd": 31,
+            "effective_base_height": 0,
+        }
+
+        self.assertGreaterEqual(calculate_manual_storm(values)["wind"], 50)
+
+    def test_detects_low_cape_downburst_with_dcape(self) -> None:
+        values = {
+            **self.values,
+            "cape": 771,
+            "high_shear": 19.4,
+            "low_shear": 5.3,
+            "dewpoint": 7,
+            "srh": 50,
+            "cin": -23,
+            "lcl": 3713,
+            "humidity": 18,
+            "temperature": 36.4,
+            "lapse": 8.5,
+            "srh_0_1km": 50,
+            "srh_0_3km": 92,
+            "srh_efficiency": 0.35,
+            "shear_0_500m": 6.3,
+            "critical_angle": 33,
+            "low_level_lapse": 9.8,
+            "cape_0_3km": 35,
+            "lfc": 4064,
+        }
+
+        without_dcape = calculate_manual_storm(values)
+        with_dcape = calculate_manual_storm({**values, "dcape": 1712})
+
+        self.assertLess(without_dcape["wind"], 50)
+        self.assertGreaterEqual(with_dcape["wind"], 50)
+
+    def test_detects_dry_heat_burst_profile_with_strong_dcape(self) -> None:
+        values = {
+            **self.values,
+            "cape": 213,
+            "high_shear": 23.8,
+            "low_shear": 17.8,
+            "dewpoint": 9.5,
+            "srh": 54,
+            "cin": -99,
+            "lcl": 2408,
+            "humidity": 33,
+            "temperature": 27.4,
+            "lapse": 7.8,
+            "srh_0_1km": 54,
+            "srh_0_3km": 132,
+            "srh_efficiency": 0.37,
+            "shear_0_500m": 6.5,
+            "critical_angle": 76,
+            "low_level_lapse": 9.5,
+            "cape_0_3km": 6,
+            "lfc": 3080,
+            "dcape": 1601,
+        }
+
+        self.assertGreaterEqual(calculate_manual_storm(values)["wind"], 50)
+
+    def test_detects_organized_wind_with_moderate_dcape(self) -> None:
+        values = {
+            **self.values,
+            "cape": 462,
+            "high_shear": 57.4,
+            "low_shear": 44,
+            "dewpoint": 13.9,
+            "srh": 228,
+            "cin": -22,
+            "lcl": 519,
+            "humidity": 76,
+            "temperature": 18.2,
+            "lapse": 7.2,
+            "srh_0_1km": 228,
+            "srh_0_3km": 445,
+            "srh_efficiency": 0.75,
+            "shear_0_500m": 16.2,
+            "critical_angle": 71,
+            "low_level_lapse": 8.7,
+            "cape_0_3km": 123,
+            "lfc": 710,
+            "mucape": 499,
+            "effective_srh": 205,
+            "effective_bwd": 57.4,
+            "dcape": 789,
+        }
+
+        without_dcape = calculate_manual_storm({
+            key: value for key, value in values.items() if key != "dcape"
+        })
+        with_dcape = calculate_manual_storm(values)
+
+        self.assertLess(without_dcape["wind"], 50)
+        self.assertGreaterEqual(with_dcape["wind"], 50)
+
     def test_removes_coverage_and_mcs_from_manual_results(self) -> None:
         analysis = calculate_manual_storm(self.values)
         with_legacy_coverage = calculate_manual_storm({
@@ -138,6 +358,9 @@ class CalculateManualStormTests(unittest.TestCase):
         invalid_composite = dict(self.values, effective_bwd=float("nan"))
         with self.assertRaisesRegex(ValueError, "effective_bwd must be finite"):
             calculate_manual_storm(invalid_composite)
+        invalid_dcape = dict(self.values, dcape=-1)
+        with self.assertRaisesRegex(ValueError, "dcape must be non-negative"):
+            calculate_manual_storm(invalid_dcape)
 
     def test_calibrates_tornado_score_by_the_final_overall_risk(self) -> None:
         profile = {
@@ -410,6 +633,14 @@ class CalculateBestDayWindowTests(unittest.TestCase):
         self.assertEqual(environment["lfc"], 900.4)
         self.assertEqual(environment["stp"], 1.2)
         self.assertEqual(environment["scp"], 3.4)
+
+    def test_passes_optional_hourly_dcape_to_environment(self) -> None:
+        hourly = dict(self.hourly)
+        hourly["dcape"] = [900, 900, 900, 900]
+
+        environment = calculate_environment(hourly, 1)
+
+        self.assertEqual(environment["dcape"], 900)
 
     def test_computes_spc_parameters_for_the_selected_daily_window(self) -> None:
         with patch(

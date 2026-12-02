@@ -18,6 +18,7 @@ StormChase workflow. A proto NWP in a sense even.
 - `inputs/manual_input.schema.json`: required standalone input shape and units.
 - `inputs/manual_example.json`: synthetic example, not a real forecast.
 - `run_model.py`: command-line runner for a manually supplied input object.
+- `real-vs-bait-200-results.md`: scored results and caveats for the 200-row real and bait datasets.
 
 
 ## Run a manual analysis
@@ -56,6 +57,21 @@ probabilities, official warnings, or a replacement for expert assessment.
 Forecast input errors, spatial/vertical resolution, approximations and scoring
 thresholds all affect results. Do not use this prototype for life-safety
 decisions; follow official warnings and emergency guidance.
+
+The scorer includes a low-topped rotating-storm signal, an elevated-hail path
+when MUCAPE, mixed-layer CIN and effective inflow base are supplied, strongly
+capped-surface attenuation, and a dry-boundary-layer wind proxy. DCAPE is an
+optional manual input; when supplied, gated DCAPE signals add downburst wind
+potential, including low-CAPE and dry heat-burst profiles. A precomputed
+`dcape` hourly field is also accepted by the integrated calculation path, but
+the current forecast providers do not supply or derive it, so their live
+forecasts continue without DCAPE unless the upstream data includes that field.
+
+The DCAPE cutoffs and wind-score increment are experimental and tuned against
+the supplied synthetic adversarial benchmark. They are not calibrated
+probabilities or validated real-world forecast rules. The manual calculator
+supplies elevated-hail diagnostics from its required inputs; the integrated
+hourly path does not currently derive those effective-layer diagnostics.
 
 ## Tests
 

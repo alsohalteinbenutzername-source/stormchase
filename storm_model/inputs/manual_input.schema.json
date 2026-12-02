@@ -12,7 +12,7 @@
     "effective_srh", "effective_bwd", "effective_base_height"
   ],
   "properties": {
-    "cape": { "type": "number", "description": "Most-unstable CAPE (J/kg)." },
+    "cape": { "type": "number", "description": "Primary CAPE value used by the storm-risk score (J/kg)." },
     "high_shear": { "type": "number", "description": "850–500 hPa bulk shear (knots)." },
     "low_shear": { "type": "number", "description": "10 m–850 hPa bulk shear (knots)." },
     "dewpoint": { "type": "number", "description": "2 m dew point (°C)." },
@@ -33,9 +33,10 @@
     "mlcape": { "type": "number", "description": "Mixed-layer CAPE (J/kg)." },
     "mllcl": { "type": "number", "description": "Mixed-layer LCL above ground (m)." },
     "mlcin": { "type": "number", "description": "Mixed-layer CIN (J/kg)." },
-    "mucape": { "type": "number", "description": "Most-unstable CAPE (J/kg)." },
+    "mucape": { "type": "number", "description": "Most-unstable CAPE (J/kg), used by effective-layer and elevated-hail scoring." },
     "effective_srh": { "type": "number", "description": "Effective-layer SRH (m²/s²)." },
     "effective_bwd": { "type": "number", "description": "Effective-layer bulk wind difference (m/s)." },
-    "effective_base_height": { "type": "number", "description": "Effective-layer base AGL (m)." }
+    "effective_base_height": { "type": "number", "description": "Effective-layer base AGL (m)." },
+    "dcape": { "type": "number", "minimum": 0, "description": "Optional downdraft CAPE (J/kg); used for experimental downburst wind scoring." }
   }
 }
