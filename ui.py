@@ -38,6 +38,13 @@ from loctrack import (
 )
 from lightning import LightningStrike
 from lightning_stream import stream_blitzortung_lightning
+from historical import (
+    HISTORICAL_SCAN_DWELL_SECONDS,
+    HistoricalScan,
+    HistoricalSnapshot,
+    discover_historical_scans,
+    load_historical_scan,
+)
 from radar import (
     GERMANY_EXTENT,
     KONRAD3D_ROTATION_MATCH_RADIUS_KM,
@@ -990,6 +997,18 @@ class StormRadarApp:
         self.radar_replay_button: AppButton | None = None
         self.radar_replay_pause_button: AppButton | None = None
         self.radar_replay_slider: ctk.CTkSlider | None = None
+        self._historical_mode = False
+        self._historical_loading = False
+        self._historical_scans: tuple[HistoricalScan, ...] = ()
+        self._historical_snapshot: HistoricalSnapshot | None = None
+        self._historical_index: int | None = None
+        self._historical_after_id: str | None = None
+        self._historical_request_id = 0
+        self._historical_previous_map_mode = LIVE_MAP
+        self._historical_previous_radar_product = REFLECTIVITY_RADAR
+        self._historical_transition_canvas: tk.Canvas | None = None
+        self._historical_transition_after_id: str | None = None
+        self.historical_button: AppButton | None = None
         self.rain_cell_tracker = RainCellTracker()
         self.velocity_radar_frame: RadarFrame | None = None
         self.velocity_radar_site: VelocityRadarSite | None = None
@@ -1238,6 +1257,12 @@ class StormRadarApp:
         AppButton(header, text="Refresh data", command=self.refresh_data).pack(
             side="right", pady=(5, 0)
         )
+        self.historical_button = AppButton(
+            header,
+            text="Historical replay",
+            command=self._toggle_historical_mode,
+        )
+        self.historical_button.pack(side="right", pady=(5, 0), padx=(8, 0))
         ttk.Label(
             header,
             textvariable=self.lightning_status,
@@ -1365,13 +1390,14 @@ class StormRadarApp:
         map_toolbar = ttk.Frame(map_content, style="Panel.TFrame")
         map_toolbar.grid(row=0, column=0, sticky="ew", padx=8, pady=(2, 6))
         self.map_mode_var = tk.StringVar(value=LIVE_MAP)
-        AppComboBox(
+        self.map_mode_combo = AppComboBox(
             map_toolbar,
             variable=self.map_mode_var,
             values=(LIVE_MAP, DWD_WARNING_MAP, STORMANALYZER_MAP),
             state="readonly",
             width=210,
-        ).pack(side="left", padx=(12, 0))
+        )
+        self.map_mode_combo.pack(side="left", padx=(12, 0))
         self.map_mode_var.trace_add("write", self._on_map_mode_change)
         self.radar_product_var = tk.StringVar(value=REFLECTIVITY_RADAR)
         self.radar_product_combo = AppComboBox(
@@ -2035,7 +2061,11 @@ class StormRadarApp:
         )
 
     def _on_radar_product_change(self, *_args: Any) -> None:
-        self.radar_product = self.radar_product_var.get()
+        requested_product = self.radar_product_var.get()
+        if self._historical_mode and requested_product != REFLECTIVITY_RADAR:
+            self.radar_product_var.set(REFLECTIVITY_RADAR)
+            return
+        self.radar_product = requested_product
         self._stop_radar_playback(redraw=False)
         if self.radar_product == VELOCITY_RADAR:
             if self.velocity_radar_site is None:
@@ -2105,6 +2135,8 @@ class StormRadarApp:
         state = (
             "normal"
             if self.map_mode == LIVE_MAP
+            and not self._historical_mode
+            and not self._historical_loading
             else "disabled"
         )
         button.configure(text=text, state=state)
@@ -2164,9 +2196,13 @@ class StormRadarApp:
 
     def _toggle_radar_playback(self) -> None:
         if (
-            self._radar_playback_loading
+            self._historical_mode
+            or self._historical_loading
+            or self._radar_playback_loading
             or self._radar_playback_index is not None
         ):
+            if self._historical_mode or self._historical_loading:
+                return
             self._stop_radar_playback()
             return
         if self.map_mode != LIVE_MAP:
@@ -2260,6 +2296,262 @@ class StormRadarApp:
         self._draw_map()
         self._schedule_next_radar_frame()
 
+    def _toggle_historical_mode(self) -> None:
+        if self._historical_loading:
+            return
+        if self._historical_mode:
+            self._exit_historical_mode()
+            return
+
+        self._historical_loading = True
+        self._historical_request_id += 1
+        request_id = self._historical_request_id
+        if self.historical_button is not None:
+            self.historical_button.configure(
+                text="Loading archive…",
+                state="disabled",
+            )
+        self._stop_radar_playback(redraw=False)
+        self._update_radar_replay_button()
+        self.status.set("Loading May 28, 2025 reflectivity and KONRAD3D archive…")
+        self.loop.create_task(self._begin_historical_mode(request_id))
+
+    async def _begin_historical_mode(self, request_id: int) -> None:
+        try:
+            scans = await self.loop.run_in_executor(
+                self.executor,
+                discover_historical_scans,
+            )
+            first_snapshot = await self.loop.run_in_executor(
+                self.executor,
+                load_historical_scan,
+                scans[0],
+            )
+        except Exception as error:
+            if request_id != self._historical_request_id or self._closed:
+                return
+            self._historical_loading = False
+            self.status.set(
+                f"Historical archive unavailable: {type(error).__name__}: {error}"
+            )
+            if self.historical_button is not None:
+                self.historical_button.configure(
+                    text="Historical replay",
+                    state="normal",
+                )
+            self._update_radar_replay_button()
+            return
+
+        if request_id != self._historical_request_id or self._closed:
+            return
+        self._historical_loading = False
+        self._historical_previous_map_mode = self.map_mode_var.get()
+        self._historical_previous_radar_product = self.radar_product_var.get()
+        self._historical_scans = scans
+        self._historical_mode = True
+        self.map_mode_var.set(LIVE_MAP)
+        self.radar_product_var.set(REFLECTIVITY_RADAR)
+        self.map_mode_combo.configure(state="disabled")
+        self.radar_product_combo.configure(state="disabled")
+        self._show_historical_snapshot(first_snapshot, 0)
+        if self.historical_button is not None:
+            self.historical_button.configure(
+                text="Exit historical",
+                state="normal",
+            )
+        self._animate_presentation_transition("MAY 28, 2025")
+        self._schedule_historical_advance()
+        self._update_radar_replay_button()
+
+    def _show_historical_snapshot(
+        self,
+        snapshot: HistoricalSnapshot,
+        index: int,
+    ) -> None:
+        self._historical_snapshot = snapshot
+        self._historical_index = index
+        local_time = snapshot.timestamp.astimezone()
+        time_label = local_time.strftime("%d %b %Y · %H:%M %Z")
+        self.radar_product_status.set(
+            f"Reflectivity · {time_label} · scan {index + 1}/{len(self._historical_scans)}"
+        )
+        next_scan_label = (
+            "next scan in 2 minutes"
+            if index + 1 < len(self._historical_scans)
+            else "end of archive"
+        )
+        self.status.set(
+            f"Historical replay · {time_label} · "
+            f"KONRAD3D {len(snapshot.storm_update.cells)} cells · "
+            f"{next_scan_label}"
+        )
+        self._populate_cell_list()
+        self._draw_map()
+
+    def _schedule_historical_advance(self) -> None:
+        if (
+            not self._historical_mode
+            or self._historical_index is None
+            or self._historical_index + 1 >= len(self._historical_scans)
+            or self._closed
+        ):
+            return
+        if self._historical_after_id is not None:
+            self.root.after_cancel(self._historical_after_id)
+        self._historical_after_id = self.root.after(
+            HISTORICAL_SCAN_DWELL_SECONDS * 1000,
+            self._advance_historical_scan,
+        )
+
+    def _advance_historical_scan(self) -> None:
+        self._historical_after_id = None
+        if (
+            not self._historical_mode
+            or self._historical_index is None
+            or self._closed
+        ):
+            return
+        next_index = self._historical_index + 1
+        if next_index >= len(self._historical_scans):
+            return
+        self._historical_request_id += 1
+        request_id = self._historical_request_id
+        self.loop.create_task(
+            self._load_historical_snapshot(request_id, next_index)
+        )
+
+    async def _load_historical_snapshot(
+        self,
+        request_id: int,
+        index: int,
+    ) -> None:
+        try:
+            snapshot = await self.loop.run_in_executor(
+                self.executor,
+                load_historical_scan,
+                self._historical_scans[index],
+            )
+        except Exception as error:
+            if request_id != self._historical_request_id or self._closed:
+                return
+            self.status.set(
+                f"Historical scan {index + 1} failed: {type(error).__name__}: {error}"
+            )
+            return
+
+        if (
+            request_id != self._historical_request_id
+            or self._closed
+            or not self._historical_mode
+        ):
+            return
+        self._show_historical_snapshot(snapshot, index)
+        self._schedule_historical_advance()
+
+    def _exit_historical_mode(self) -> None:
+        self._historical_request_id += 1
+        if self._historical_after_id is not None:
+            self.root.after_cancel(self._historical_after_id)
+            self._historical_after_id = None
+        self._historical_mode = False
+        self._historical_scans = ()
+        self._historical_snapshot = None
+        self._historical_index = None
+        self.map_mode_var.set(self._historical_previous_map_mode)
+        self.radar_product_var.set(self._historical_previous_radar_product)
+        self.map_mode = self.map_mode_var.get()
+        self.radar_product = self.radar_product_var.get()
+        self.map_mode_combo.configure(state="readonly")
+        self.radar_product_combo.configure(
+            state=(
+                "disabled"
+                if self._historical_mode or self.map_mode != LIVE_MAP
+                else "readonly"
+            )
+        )
+        if self.historical_button is not None:
+            self.historical_button.configure(
+                text="Historical replay",
+                state="normal",
+            )
+        self._populate_cell_list()
+        self._draw_map()
+        self._animate_presentation_transition("LIVE RADAR")
+        self._update_radar_replay_button()
+        self.status.set("Live map restored.")
+        self.refresh_data()
+
+    def _animate_presentation_transition(self, title: str) -> None:
+        if self._historical_transition_after_id is not None:
+            self.root.after_cancel(self._historical_transition_after_id)
+            self._historical_transition_after_id = None
+        if self._historical_transition_canvas is not None:
+            self._historical_transition_canvas.destroy()
+
+        map_widget = self.map_canvas.get_tk_widget()
+        beam_width = 220
+        map_width = max(map_widget.winfo_width(), 1)
+        map_height = max(map_widget.winfo_height(), 1)
+        canvas = tk.Canvas(
+            map_widget,
+            width=beam_width,
+            height=map_height,
+            bg="#122a31",
+            highlightthickness=0,
+            borderwidth=0,
+        )
+        self._historical_transition_canvas = canvas
+        position = -beam_width
+
+        def animate() -> None:
+            nonlocal position
+            if self._closed or not canvas.winfo_exists():
+                return
+            position += max(24, map_width // 24)
+            canvas.place(x=position, y=0, width=beam_width, relheight=1)
+            canvas.delete("all")
+            canvas.create_rectangle(
+                0,
+                0,
+                beam_width,
+                map_height,
+                fill="#153a42",
+                outline="",
+            )
+            for offset, shade in ((0, "#1c5360"), (8, "#267485"), (14, "#73b6a5")):
+                canvas.create_line(
+                    beam_width // 2 + offset,
+                    0,
+                    beam_width // 2 + offset,
+                    map_height,
+                    fill=shade,
+                    width=2 if offset == 14 else 1,
+                )
+            center_y = map_height // 2
+            canvas.create_oval(
+                beam_width // 2 - 30,
+                center_y - 30,
+                beam_width // 2 + 30,
+                center_y + 30,
+                outline="#b8f5e5",
+                width=2,
+            )
+            canvas.create_text(
+                beam_width // 2,
+                center_y,
+                text=title,
+                fill="#e8edef",
+                font=("Segoe UI Semibold", 10),
+            )
+            if position >= map_width:
+                canvas.destroy()
+                self._historical_transition_canvas = None
+                self._historical_transition_after_id = None
+                return
+            self._historical_transition_after_id = self.root.after(24, animate)
+
+        animate()
+
     def _radar_playback_status(self) -> str:
         index = self._radar_playback_index
         if index is None or not self._radar_playback_frames:
@@ -2350,7 +2642,7 @@ class StormRadarApp:
         self.root.after(DATA_REFRESH_SECONDS * 1000, self._schedule_refresh)
 
     def refresh_data(self) -> None:
-        if self._closed or self._refreshing:
+        if self._closed or self._refreshing or self._historical_mode:
             return
         self._refreshing = True
         _terminal_progress("Refresh", "Starting radar, storm-tracking, and report refresh.")
@@ -3194,6 +3486,12 @@ class StormRadarApp:
             del history[:-24]
 
     def _populate_cell_list(self) -> None:
+        storm_cells = (
+            self._historical_snapshot.storm_update.cells
+            if self._historical_mode and self._historical_snapshot is not None
+            else self.storm_update.cells
+        )
+        rain_cells = () if self._historical_mode else self.rain_cells
         selected_identifier = (
             self.selected_cell.identifier
             if self.selected_cell is not None
@@ -3201,7 +3499,7 @@ class StormRadarApp:
         )
         self.cell_list.delete(0, tk.END)
         self._visible_cells = []
-        for cell in self.storm_update.cells:
+        for cell in storm_cells:
             intensity = (
                 f" · {cell.reflectivity_dbz:.0f} dBZ"
                 if cell.reflectivity_dbz is not None
@@ -3226,7 +3524,7 @@ class StormRadarApp:
             self._refresh_auth_controls()
         else:
             self._select_cell(selected_index)
-        for cell in self.rain_cells:
+        for cell in rain_cells:
             self.cell_list.insert(
                 tk.END,
                 f"RAIN  {cell.max_reflectivity_dbz:.0f} dBZ · {cell.identifier}",
@@ -3341,13 +3639,23 @@ class StormRadarApp:
         self.figure.clear()
         self.axes = self.figure.add_subplot(111)
         outlook_mode = self.map_mode == STORMANALYZER_MAP
+        historical_active = (
+            self._historical_mode and self._historical_snapshot is not None
+        )
+        display_storm_update = (
+            self._historical_snapshot.storm_update
+            if historical_active and self._historical_snapshot is not None
+            else self.storm_update
+        )
+        display_rain_cells = () if historical_active else self.rain_cells
         radar_replay_active = (
             self.map_mode == LIVE_MAP
             and self._radar_playback_index is not None
             and self._radar_playback_product == self.radar_product
         )
         live_observation_overlays = (
-            self.map_mode == LIVE_MAP and not radar_replay_active
+            self.map_mode == LIVE_MAP
+            and (historical_active or not radar_replay_active)
         )
         map_background = "white" if outlook_mode else "#101b22"
         map_text = "#263238" if outlook_mode else MUTED
@@ -3701,7 +4009,9 @@ class StormRadarApp:
                 zorder=8,
             )
         radar_frame = (
-            self._radar_playback_frames[self._radar_playback_index]
+            self._historical_snapshot.radar_frame
+            if historical_active and self._historical_snapshot is not None
+            else self._radar_playback_frames[self._radar_playback_index]
             if (
                 self._radar_playback_index is not None
                 and self._radar_playback_frames
@@ -3762,8 +4072,12 @@ class StormRadarApp:
             )
 
         motion_legend_drawn = False
-        for cell in self.storm_update.cells if live_observation_overlays else ():
-            history = self.track_history.get(cell.identifier, [])
+        for cell in display_storm_update.cells if live_observation_overlays else ():
+            history = (
+                []
+                if historical_active
+                else self.track_history.get(cell.identifier, [])
+            )
 
             path = [(longitude, latitude) for latitude, longitude in history]
             for latitude, longitude in cell.track:
@@ -3781,7 +4095,11 @@ class StormRadarApp:
             if len(path) > 1:
                 self._draw_movement_track(path, color, linewidth=1.8, arrow=False)
             forecast_path = [position for _timestamp, position in cell.forecast]
-            wind = self.cell_motion_winds.get(cell.identifier)
+            wind = (
+                None
+                if historical_active
+                else self.cell_motion_winds.get(cell.identifier)
+            )
             if forecast_path:
                 projected_path = forecast_path
             elif wind is not None:
@@ -3837,16 +4155,16 @@ class StormRadarApp:
                     bbox={"facecolor": "#263238", "edgecolor": "none", "alpha": 0.75, "pad": 1},
                 )
 
-        if live_observation_overlays and self.storm_update.cells:
+        if live_observation_overlays and display_storm_update.cells:
             reflectivity = [
                 cell.reflectivity_dbz
                 if cell.reflectivity_dbz is not None
                 else 30.0
-                for cell in self.storm_update.cells
+                for cell in display_storm_update.cells
             ]
             self._cell_artist = self.axes.scatter(
-                [cell.longitude for cell in self.storm_update.cells],
-                [cell.latitude for cell in self.storm_update.cells],
+                [cell.longitude for cell in display_storm_update.cells],
+                [cell.latitude for cell in display_storm_update.cells],
                 c=reflectivity,
                 cmap="turbo",
                 norm=Normalize(vmin=0, vmax=70),
@@ -3859,7 +4177,7 @@ class StormRadarApp:
         else:
             self._cell_artist = None
 
-        for cell in self.rain_cells if live_observation_overlays else ():
+        for cell in display_rain_cells if live_observation_overlays else ():
             if len(cell.track) > 1:
                 projected_position = project_rain_cell_direction(
                     cell.track,
@@ -3880,14 +4198,14 @@ class StormRadarApp:
                         zorder=6,
                     )
 
-        if live_observation_overlays and self.rain_cells:
+        if live_observation_overlays and display_rain_cells:
             self._rain_artist = self.axes.scatter(
-                [cell.longitude for cell in self.rain_cells],
-                [cell.latitude for cell in self.rain_cells],
+                [cell.longitude for cell in display_rain_cells],
+                [cell.latitude for cell in display_rain_cells],
                 marker="o",
                 s=[
                     min(180, 34 + np.sqrt(cell.area_pixels) * 9)
-                    for cell in self.rain_cells
+                    for cell in display_rain_cells
                 ],
                 facecolors="#51d7b4",
                 edgecolors="#e9fff8",
@@ -3931,11 +4249,11 @@ class StormRadarApp:
                         cell.longitude,
                     )
                     <= KONRAD3D_ROTATION_MATCH_RADIUS_KM
-                    for cell in self.storm_update.cells
+                    for cell in display_storm_update.cells
                 )
                 nearby_reflectivity = (
                     maximum_reflectivity_near(
-                        self.radar_frame,
+                        radar_frame,
                         detection.latitude,
                         detection.longitude,
                     )
@@ -3999,7 +4317,12 @@ class StormRadarApp:
                         zorder=12,
                     )
 
-        if not outlook_mode and not radar_replay_active and self.lightning_strikes:
+        if (
+            not outlook_mode
+            and not historical_active
+            and not radar_replay_active
+            and self.lightning_strikes
+        ):
             strikes = tuple(self.lightning_strikes.values())
             self.axes.scatter(
                 [strike.longitude for strike in strikes],
@@ -4052,7 +4375,11 @@ class StormRadarApp:
         if not outlook_mode and (
             self.location is not None
             or self._weather_location is not None
-            or (self.lightning_strikes and not radar_replay_active)
+            or (
+                self.lightning_strikes
+                and not historical_active
+                and not radar_replay_active
+            )
             or motion_legend_drawn
             or (
                 self.radar_product == VELOCITY_RADAR
@@ -4113,7 +4440,12 @@ class StormRadarApp:
         attribution = "" if outlook_mode else ESRI_ATTRIBUTION
         if self.map_mode == DWD_WARNING_MAP:
             attribution = f"Warning data © DWD · {ESRI_ATTRIBUTION}"
-        if not outlook_mode and not radar_replay_active and self.lightning_strikes:
+        if (
+            not outlook_mode
+            and not historical_active
+            and not radar_replay_active
+            and self.lightning_strikes
+        ):
             attribution += " · Lightning data © Blitzortung.org / LightningMaps.org"
         if attribution:
             self.axes.text(
@@ -4259,6 +4591,15 @@ class StormRadarApp:
             if self._warning_after_id is not None:
                 self.root.after_cancel(self._warning_after_id)
                 self._warning_after_id = None
+            if self._historical_after_id is not None:
+                self.root.after_cancel(self._historical_after_id)
+                self._historical_after_id = None
+            if self._historical_transition_after_id is not None:
+                self.root.after_cancel(self._historical_transition_after_id)
+                self._historical_transition_after_id = None
+            if self._historical_transition_canvas is not None:
+                self._historical_transition_canvas.destroy()
+                self._historical_transition_canvas = None
         else:
             self.warning_detail.set("")
         self._draw_map()
@@ -4729,9 +5070,13 @@ class StormRadarApp:
                 details.append(f"Reflectivity: {cell.reflectivity_dbz:.1f} dBZ")
             if cell.severity:
                 details.append(f"Severity: {cell.severity}")
-            track_points = max(
-                len(cell.track),
-                len(self.track_history.get(cell.identifier, [])),
+            track_points = (
+                len(cell.track)
+                if self._historical_mode
+                else max(
+                    len(cell.track),
+                    len(self.track_history.get(cell.identifier, [])),
+                )
             )
             details.append(
                 f"Track points: {track_points}"
