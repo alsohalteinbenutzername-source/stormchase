@@ -7,6 +7,7 @@ from PySide6.QtCore import QObject, QTimer, Qt, Signal
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
     QDialog,
     QFrame,
@@ -46,6 +47,21 @@ class StringVar(QObject):
 
     def trace_add(self, _mode: str, callback: Callable[..., Any]) -> None:
         self.changed.connect(lambda _value: callback())
+
+
+class BooleanVar(QObject):
+    changed = Signal(bool)
+
+    def __init__(self, value: bool = False) -> None:
+        super().__init__()
+        self._value = bool(value)
+
+    def get(self) -> bool:
+        return self._value
+
+    def set(self, value: bool) -> None:
+        self._value = bool(value)
+        self.changed.emit(self._value)
 
 
 def _qt_margins(value: Any) -> tuple[int, int, int, int]:
@@ -245,6 +261,28 @@ class Entry(LayoutWidget, QLineEdit):
 
     def focus_set(self) -> None:
         self.setFocus()
+
+
+class Checkbutton(LayoutWidget, QCheckBox):
+    def __init__(
+        self,
+        master: QWidget,
+        *,
+        text: str = "",
+        variable: BooleanVar | None = None,
+        **_kwargs: Any,
+    ) -> None:
+        QCheckBox.__init__(self, text, master)
+        self._init_layout_widget(master)
+        self._variable = variable
+        if variable is not None:
+            self.setChecked(variable.get())
+            self.toggled.connect(variable.set)
+            variable.changed.connect(self.setChecked)
+
+    def configure(self, **kwargs: Any) -> None:
+        if "state" in kwargs:
+            self.setEnabled(kwargs["state"] not in ("disabled", "readonly"))
 
 
 class Button(LayoutWidget, QPushButton):
