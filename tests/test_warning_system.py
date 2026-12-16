@@ -4,6 +4,7 @@ import unittest
 from warning_system import (
     WARNING_LEVELS,
     beam_height_contour_range_km,
+    point_in_warning_polygon,
     radar_beam_height_km,
     validate_polygon,
     validate_warning_payload,
@@ -43,6 +44,12 @@ class WarningLevelTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cross"):
             validate_polygon([[0, 0], [2, 2], [0, 2], [2, 0]])
 
+    def test_point_in_warning_polygon_includes_boundary_and_rejects_outside(self) -> None:
+        polygon = [[8, 50], [9, 50], [9, 51], [8, 51], [8, 50]]
+        self.assertTrue(point_in_warning_polygon(50.5, 8.5, polygon))
+        self.assertTrue(point_in_warning_polygon(50.0, 8.5, polygon))
+        self.assertFalse(point_in_warning_polygon(51.5, 8.5, polygon))
+
     def test_warning_payload_is_unofficial_and_bounded(self) -> None:
         payload = validate_warning_payload(
             "damaging_wind",
@@ -55,6 +62,7 @@ class WarningLevelTests(unittest.TestCase):
         self.assertFalse(payload["is_official"])
         self.assertEqual(payload["status"], "active")
         self.assertEqual(payload["level_tag"], "CONSIDERABLE")
+        self.assertNotIn("level_title", payload)
 
 
 class RadarBeamGeometryTests(unittest.TestCase):

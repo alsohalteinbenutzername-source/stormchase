@@ -31,10 +31,12 @@ import matplotlib.patheffects as path_effects
 from matplotlib.tri import Triangulation, UniformTriRefiner
 import numpy as np
 from PIL import Image, ImageDraw
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QMessageBox,
     QGridLayout,
     QScrollArea,
+    QSplitter,
 )
 import qt_compat as qt
 
@@ -44,6 +46,7 @@ from warning_system import (
     WARNING_COLORS,
     WARNING_LEVELS,
     beam_height_contour_range_km,
+    point_in_warning_polygon,
     validate_warning_payload,
 )
 from loctrack import (
@@ -968,6 +971,7 @@ class StormRadarApp:
         self.auth_user: AuthUser | None = None
         self.community_reports: tuple[dict[str, Any], ...] = ()
         self.active_community_warnings: tuple[dict[str, Any], ...] = ()
+        self._location_warning: dict[str, Any] | None = None
         self._is_stormchase_admin = False
         self._warning_polygon_draft: list[list[float]] = []
         self._warning_drawing_enabled = False
@@ -1110,6 +1114,19 @@ class StormRadarApp:
             textvariable=self.lightning_status,
             style="Status.TLabel",
         ).pack(side="right", padx=(0, 12), pady=(5, 0))
+
+        self.location_warning_banner = AppButton(
+            self.root,
+            text="",
+            command=self._prompt_read_location_warning,
+            height=42,
+        )
+        self.location_warning_banner.setStyleSheet(
+            "text-align: left; padding: 8px 14px; border: 0; "
+            "border-radius: 8px; font-size: 11pt; font-weight: 700;"
+        )
+        self.location_warning_banner.pack(fill="x", padx=22, pady=(0, 8))
+        self.location_warning_banner.hide()
 
         body = qt.Frame(
             self.root,
@@ -1356,7 +1373,6 @@ class StormRadarApp:
         map_layout = map_content.layout()
         if not isinstance(map_layout, QGridLayout):
             raise RuntimeError("The map content requires a grid layout.")
-        map_layout.addWidget(self.map_canvas, 2, 0)
         self.map_canvas.mpl_connect("pick_event", self._on_map_pick)
         self.map_canvas.mpl_connect("button_press_event", self._on_map_click)
         self.map_canvas.mpl_connect("scroll_event", self._on_map_scroll)
@@ -1367,13 +1383,22 @@ class StormRadarApp:
             text="Details and community reports",
             style="Panel.TLabelframe",
             padding=(6, 4),
-            height=150,
         )
         report_panel.setObjectName("report-card")
         self.report_panel = report_panel
-        report_panel.grid(row=3, column=0, sticky="ew", padx=8, pady=(8, 2))
+        report_panel.setMinimumHeight(110)
         report_panel.columnconfigure(0, weight=1)
         report_panel.rowconfigure(0, weight=1)
+        self.map_splitter = QSplitter(Qt.Orientation.Vertical, map_content)
+        self.map_splitter.setObjectName("map-splitter")
+        self.map_splitter.setChildrenCollapsible(False)
+        self.map_splitter.setHandleWidth(7)
+        self.map_splitter.addWidget(self.map_canvas)
+        self.map_splitter.addWidget(report_panel)
+        self.map_splitter.setStretchFactor(0, 1)
+        self.map_splitter.setStretchFactor(1, 0)
+        self.map_splitter.setSizes([520, 150])
+        map_layout.addWidget(self.map_splitter, 2, 0)
         self.report_notebook = qt.Notebook(report_panel)
         self.report_notebook.grid(row=0, column=0, sticky="nsew")
         details_tab = qt.Frame(self.report_notebook)
@@ -1453,8 +1478,142 @@ class StormRadarApp:
         self.warning_detail.trace_add("write", self._render_click_reports)
         self._draw_map()
         self._refresh_diagnostics()
+        self._refresh_location_warning_banner()
 
+    def _community_warnings_at(
+        self,
+        latitude: float,
+        longitude: float,
+    ) -> tuple[dict[str, Any], ...]:
+        matches = []
+        now = datetime.now(timezone.utc)
+        for warning in self.active_community_warnings:
+            category = warning.get("category")
+            try:
+                level = int(warning.get("level", 0))
+                expires_at = datetime.fromisoformat(
+                    str(warning.get("expires_at", "")).replace("Z", "+00:00")
+                )
+                if expires_at.tzinfo is None:
+                    expires_at = expires_at.replace(tzinfo=timezone.utc)
+                if (
+                    category not in WARNING_COLORS
+                    or not 1 <= level <= len(WARNING_COLORS[category])
+                    or expires_at <= now
+                    or warning.get("status", "active") != "active"
+                ):
+                    continue
+                if point_in_warning_polygon(latitude, longitude, warning.get("polygon")):
+                    matches.append(warning)
+            except (TypeError, ValueError):
+                continue
+        return tuple(
+            sorted(
+                matches,
+                key=lambda warning: (
+                    int(warning.get("level", 0)),
+                    str(warning.get("created_at", "")),
+                ),
+                reverse=True,
+            )
+        )
 
+    def _refresh_location_warning_banner(self) -> None:
+        location = self.location
+        warnings = (
+            self._community_warnings_at(location.latitude, location.longitude)
+            if location is not None
+            else ()
+        )
+        self._location_warning = warnings[0] if warnings else None
+        if self._location_warning is None:
+            self.location_warning_banner.hide()
+            return
+
+        warning = self._location_warning
+        category = str(warning["category"])
+        level = int(warning["level"])
+        color = WARNING_COLORS[category][level - 1]
+        red, green, blue = (
+            int(color[index:index + 2], 16)
+            for index in (1, 3, 5)
+        )
+        text_color = (
+            "#11191e"
+            if 0.299 * red + 0.587 * green + 0.114 * blue >= 160
+            else "#ffffff"
+        )
+        headline = str(warning.get("headline") or "Community warning")
+        additional_count = len(warnings) - 1
+        suffix = f"  ·  +{additional_count} more" if additional_count else ""
+        self.location_warning_banner.setText(
+            f"⚠  WARNING AT YOUR LOCATION  ·  {headline}{suffix}"
+        )
+        self.location_warning_banner.setStyleSheet(
+            "text-align: left; padding: 8px 14px; border: 0; "
+            f"border-radius: 8px; background-color: {color}; color: {text_color}; "
+            "font-size: 11pt; font-weight: 700;"
+        )
+        self.location_warning_banner.show()
+
+    def _prompt_read_location_warning(self) -> None:
+        self._refresh_location_warning_banner()
+        warning = self._location_warning
+        if warning is not None:
+            self._prompt_read_community_warning(warning)
+
+    def _prompt_read_community_warning(self, warning: dict[str, Any]) -> None:
+        answer = QMessageBox.question(
+            self.root,
+            "Community warning",
+            "An active community warning covers this location. "
+            "Would you like to read the full warning?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self._show_community_warning_details(warning)
+
+    def _show_community_warning_details(self, warning: dict[str, Any]) -> None:
+        category = str(warning.get("category", ""))
+        try:
+            level = int(warning.get("level", 0))
+            tier = WARNING_LEVELS[category][level - 1]
+        except (KeyError, IndexError, TypeError, ValueError):
+            tier = None
+
+        detail_lines = [
+            f"Hazard: {WARNING_CATEGORY_LABELS.get(category, 'Community warning')}",
+            f"Level: {warning.get('level_tag', 'Unspecified')}",
+        ]
+        if tier is not None:
+            detail_lines.append(f"Severity: {tier.title}")
+            if tier.threshold:
+                detail_lines.append(f"Threshold: {tier.threshold}")
+        if warning.get("created_at"):
+            detail_lines.append(f"Issued: {warning['created_at']}")
+        if warning.get("expires_at"):
+            detail_lines.append(f"Expires: {warning['expires_at']}")
+        detail_lines.extend(
+            (
+                "",
+                str(warning.get("description") or "No additional details were provided."),
+                "",
+                "UNOFFICIAL COMMUNITY WARNING — this is not an official DWD/NWS warning. "
+                "Follow official warning channels and local authorities.",
+            )
+        )
+        polygon = warning.get("polygon")
+        if isinstance(polygon, (list, tuple)):
+            detail_lines.extend(("", f"Area boundary points: {max(0, len(polygon) - 1)}"))
+
+        dialog = QMessageBox(self.root)
+        dialog.setIcon(QMessageBox.Icon.Warning)
+        dialog.setWindowTitle("StormChase community warning")
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(str(warning.get("headline") or "Community warning"))
+        dialog.setInformativeText("\n".join(detail_lines))
+        dialog.setStandardButtons(QMessageBox.StandardButton.Ok)
+        dialog.exec()
 
     def _build_admin_tab(self) -> None:
         layout = QGridLayout(self.admin_tab)
@@ -1622,258 +1781,6 @@ class StormRadarApp:
         self._refresh_admin_controls()
         self._populate_admin_warning_list()
         self._populate_admin_report_list()
-        return
-        self.admin_tab.columnconfigure(0, weight=1)
-        self.admin_tab.rowconfigure(0, weight=1)
-        canvas = tk.Canvas(
-            self.admin_tab,
-            bg=PANEL,
-            highlightthickness=0,
-            borderwidth=0,
-        )
-        canvas.grid(row=0, column=0, sticky="nsew")
-        scrollbar = ttk.Scrollbar(
-            self.admin_tab,
-            orient="vertical",
-            command=canvas.yview,
-        )
-        scrollbar.grid(row=0, column=1, sticky="ns")
-        canvas.configure(yscrollcommand=scrollbar.set)
-        outer = ttk.Frame(canvas, padding=8)
-        canvas_window = canvas.create_window((0, 0), window=outer, anchor="nw")
-
-        def update_scroll_region(_event: Any = None) -> None:
-            canvas.configure(scrollregion=canvas.bbox("all"))
-
-        def update_content_width(event: tk.Event[tk.Misc]) -> None:
-            canvas.itemconfigure(canvas_window, width=event.width)
-
-        outer.bind("<Configure>", update_scroll_region)
-        canvas.bind("<Configure>", update_content_width)
-        outer.columnconfigure(0, weight=1)
-        outer.rowconfigure(2, weight=1)
-
-        self.admin_status = tk.StringVar(value="Checking administrator authorization…")
-        ttk.Label(
-            outer,
-            textvariable=self.admin_status,
-            style="Status.TLabel",
-            wraplength=800,
-        ).grid(row=0, column=0, sticky="ew", pady=(0, 4))
-        ttk.Label(
-            outer,
-            text=(
-                "UNOFFICIAL COMMUNITY WARNINGS. These polygons are created by StormChase "
-                "administrators and are not DWD/NWS warnings. Always check WarnWetter, "
-                "official warning channels and local authorities."
-            ),
-            wraplength=800,
-            justify="left",
-        ).grid(row=1, column=0, sticky="ew", pady=(0, 8))
-
-        warning_frame = ttk.LabelFrame(
-            outer,
-            text="Issue a polygon warning",
-            style="Panel.TLabelframe",
-            padding=8,
-        )
-        warning_frame.grid(row=2, column=0, sticky="nsew", pady=(0, 8))
-        warning_frame.columnconfigure(1, weight=1)
-
-        self.admin_category_var = tk.StringVar(value="Damaging wind")
-        self.admin_level_var = tk.StringVar(value="1")
-        self.admin_headline_var = tk.StringVar()
-        self.admin_expiry_var = tk.StringVar(value="3")
-        self.admin_catastrophic_var = tk.BooleanVar(value=False)
-        self.admin_level_info = tk.StringVar()
-        self.admin_polygon_status = tk.StringVar(value="No polygon drawn.")
-        self.admin_description = tk.Text(
-            warning_frame,
-            height=3,
-            wrap="word",
-            bg="#111b22",
-            fg=FOREGROUND,
-            insertbackground=FOREGROUND,
-            relief="flat",
-            highlightthickness=1,
-            highlightbackground="#34454d",
-        )
-
-        ttk.Label(warning_frame, text="Hazard").grid(row=0, column=0, sticky="w", padx=4, pady=3)
-        self.admin_category_combo = ttk.Combobox(
-            warning_frame,
-            textvariable=self.admin_category_var,
-            values=tuple(WARNING_CATEGORY_LABELS.values()),
-            state="readonly",
-            width=22,
-        )
-        self.admin_category_combo.grid(row=0, column=1, sticky="ew", padx=4, pady=3)
-        self.admin_category_combo.bind("<<ComboboxSelected>>", self._update_warning_level_description)
-
-        ttk.Label(warning_frame, text="Level").grid(row=1, column=0, sticky="w", padx=4, pady=3)
-        self.admin_level_combo = ttk.Combobox(
-            warning_frame,
-            textvariable=self.admin_level_var,
-            values=("1", "2", "3"),
-            state="readonly",
-            width=8,
-        )
-        self.admin_level_combo.grid(row=1, column=1, sticky="w", padx=4, pady=3)
-        self.admin_level_combo.bind("<<ComboboxSelected>>", self._update_warning_level_description)
-
-        ttk.Label(
-            warning_frame,
-            textvariable=self.admin_level_info,
-            wraplength=760,
-            justify="left",
-        ).grid(row=2, column=0, columnspan=2, sticky="ew", padx=4, pady=(0, 4))
-
-        ttk.Label(warning_frame, text="Headline").grid(row=3, column=0, sticky="w", padx=4, pady=3)
-        self.admin_headline_entry = ttk.Entry(warning_frame, textvariable=self.admin_headline_var)
-        self.admin_headline_entry.grid(row=3, column=1, sticky="ew", padx=4, pady=3)
-
-        ttk.Label(warning_frame, text="Details / evidence").grid(row=4, column=0, sticky="nw", padx=4, pady=3)
-        self.admin_description.grid(row=4, column=1, sticky="ew", padx=4, pady=3)
-
-        expiry_frame = ttk.Frame(warning_frame)
-        expiry_frame.grid(row=5, column=1, sticky="w", padx=4, pady=3)
-        ttk.Label(warning_frame, text="Valid for").grid(row=5, column=0, sticky="w", padx=4, pady=3)
-        self.admin_expiry_spin = ttk.Spinbox(
-            expiry_frame,
-            from_=1,
-            to=72,
-            width=5,
-            textvariable=self.admin_expiry_var,
-        )
-        self.admin_expiry_spin.pack(side="left")
-        ttk.Label(expiry_frame, text="hours (maximum 72)").pack(side="left", padx=5)
-
-        self.admin_catastrophic_check = ttk.Checkbutton(
-            warning_frame,
-            text="I have reliable confirmation of a strong tornado impacting a populated area (Catastrophic damage-threat tag)",
-            variable=self.admin_catastrophic_var,
-        )
-        self.admin_catastrophic_check.grid(row=6, column=0, columnspan=2, sticky="w", padx=4, pady=3)
-
-        polygon_actions = ttk.Frame(warning_frame)
-        polygon_actions.grid(row=7, column=0, columnspan=2, sticky="ew", padx=4, pady=4)
-        self.admin_draw_button = AppButton(
-            polygon_actions,
-            text="Draw polygon on map",
-            command=self._begin_warning_polygon,
-            width=150,
-        )
-        self.admin_draw_button.pack(side="left", padx=(0, 6))
-        self.admin_clear_polygon_button = AppButton(
-            polygon_actions,
-            text="Clear draft",
-            command=self._cancel_warning_polygon,
-            width=100,
-        )
-        self.admin_clear_polygon_button.pack(side="left", padx=(0, 6))
-        self.admin_publish_button = AppButton(
-            polygon_actions,
-            text="Publish warning",
-            command=self._publish_admin_warning,
-            width=130,
-        )
-        self.admin_publish_button.pack(side="left")
-        ttk.Label(
-            warning_frame,
-            textvariable=self.admin_polygon_status,
-            wraplength=760,
-        ).grid(row=8, column=0, columnspan=2, sticky="ew", padx=4, pady=(0, 3))
-
-        active_frame = ttk.LabelFrame(
-            outer,
-            text="Active community warnings",
-            style="Panel.TLabelframe",
-            padding=6,
-        )
-        active_frame.grid(row=3, column=0, sticky="nsew", pady=(0, 8))
-        active_frame.columnconfigure(0, weight=1)
-        active_frame.rowconfigure(0, weight=1)
-        self.admin_warning_list = tk.Listbox(
-            active_frame,
-            height=4,
-            bg="#111b22",
-            fg=FOREGROUND,
-            selectbackground="#31564d",
-            relief="flat",
-            highlightthickness=0,
-            font=("Consolas", 8),
-        )
-        self.admin_warning_list.grid(row=0, column=0, sticky="nsew")
-        active_scroll = ttk.Scrollbar(active_frame, orient="vertical", command=self.admin_warning_list.yview)
-        active_scroll.grid(row=0, column=1, sticky="ns")
-        self.admin_warning_list.configure(yscrollcommand=active_scroll.set)
-        self.admin_cancel_button = AppButton(
-            active_frame,
-            text="Cancel selected warning",
-            command=self._cancel_selected_community_warning,
-            width=170,
-        )
-        self.admin_cancel_button.grid(row=1, column=0, sticky="w", pady=(5, 0))
-
-        review_frame = ttk.LabelFrame(
-            outer,
-            text="Community report review",
-            style="Panel.TLabelframe",
-            padding=6,
-        )
-        review_frame.grid(row=4, column=0, sticky="nsew")
-        review_frame.columnconfigure(0, weight=1)
-        self.admin_report_list = tk.Listbox(
-            review_frame,
-            height=4,
-            bg="#111b22",
-            fg=FOREGROUND,
-            selectbackground="#31564d",
-            relief="flat",
-            highlightthickness=0,
-            font=("Consolas", 8),
-        )
-        self.admin_report_list.grid(row=0, column=0, sticky="ew")
-        review_scroll = ttk.Scrollbar(review_frame, orient="vertical", command=self.admin_report_list.yview)
-        review_scroll.grid(row=0, column=1, sticky="ns")
-        self.admin_report_list.configure(yscrollcommand=review_scroll.set)
-        self.admin_report_status_var = tk.StringVar(value="unverified")
-        self.admin_review_note_var = tk.StringVar()
-        review_controls = ttk.Frame(review_frame)
-        review_controls.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(5, 0))
-        self.admin_report_status_combo = ttk.Combobox(
-            review_controls,
-            textvariable=self.admin_report_status_var,
-            values=("unverified", "under_review", "corroborated", "rejected"),
-            state="readonly",
-            width=17,
-        )
-        self.admin_report_status_combo.pack(side="left", padx=(0, 5))
-        self.admin_review_note_entry = ttk.Entry(
-            review_controls,
-            textvariable=self.admin_review_note_var,
-            width=32,
-        )
-        self.admin_review_note_entry.pack(side="left", fill="x", expand=True, padx=(0, 5))
-        self.admin_moderate_button = AppButton(
-            review_controls,
-            text="Save review",
-            command=self._moderate_selected_report,
-            width=110,
-        )
-        self.admin_moderate_button.pack(side="left")
-        self.admin_editor_widgets = [
-            self.admin_category_combo,
-            self.admin_level_combo,
-            self.admin_headline_entry,
-            self.admin_description,
-            self.admin_expiry_spin,
-            self.admin_catastrophic_check,
-        ]
-        self._update_warning_level_description()
-        self._refresh_admin_controls()
-        self._populate_admin_warning_list()
-        self._populate_admin_report_list()
 
     def _update_warning_level_description(self, *_args: Any) -> None:
         if not hasattr(self, "admin_level_info"):
@@ -1980,18 +1887,25 @@ class StormRadarApp:
 
     def _begin_warning_polygon(self) -> None:
         if not self._is_stormchase_admin:
-            messagebox.showerror("Admin only", "This account cannot issue community warnings.", parent=self.root)
+            QMessageBox.warning(
+                self.root,
+                "Admin only",
+                "This account cannot issue community warnings.",
+            )
             return
         if self.map_mode == STORMANALYZER_MAP:
-            messagebox.showinfo(
+            QMessageBox.information(
+                self.root,
                 "Switch map mode",
                 "Switch to the Live map or DWD warning map before drawing a warning polygon.",
-                parent=self.root,
             )
             return
         self._warning_polygon_draft.clear()
         self._warning_drawing_enabled = True
-        self.admin_polygon_status.set("Polygon drawing active: click at least 3 map vertices, then publish.")
+        self.admin_polygon_status.set(
+            "Click at least 3 boundary points in order, clockwise or counterclockwise; "
+            "avoid crossing edges, then publish."
+        )
         self.status.set("Community warning polygon drawing active.")
         self._draw_map()
 
@@ -2004,7 +1918,11 @@ class StormRadarApp:
 
     def _publish_admin_warning(self) -> None:
         if not self._is_stormchase_admin or self.supabase is None:
-            messagebox.showerror("Admin only", "A database-authorized administrator account is required.", parent=self.root)
+            QMessageBox.warning(
+                self.root,
+                "Admin only",
+                "A database-authorized administrator account is required.",
+            )
             return
         category = next(
             (
@@ -2030,16 +1948,25 @@ class StormRadarApp:
                 catastrophic_confirmed=self.admin_catastrophic_var.get(),
             )
         except (ValueError, TypeError) as error:
-            messagebox.showerror("Invalid warning", str(error), parent=self.root)
+            error_message = str(error)
+            if "polygon" in error_message.casefold() or "vertex" in error_message.casefold():
+                self.admin_polygon_status.set(
+                    f"Invalid polygon: {error_message} Clear the draft, then redraw "
+                    "boundary points in order without crossing edges."
+                )
+            else:
+                self.admin_polygon_status.set(f"Warning not published: {error_message}")
+            QMessageBox.warning(self.root, "Invalid warning", error_message)
             return
         tier = WARNING_LEVELS[category][level - 1]
-        confirmed = messagebox.askyesno(
+        confirmed = QMessageBox.question(
+            self.root,
             "Publish unofficial warning?",
             f"{tier.title}\n\n{self.admin_headline_var.get().strip()}\n\n"
             f"This is an unofficial StormChase community warning, not a DWD/NWS warning. "
             f"It will remain active for {hours} hours. Publish?",
-            parent=self.root,
-        )
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        ) == QMessageBox.StandardButton.Yes
         if not confirmed:
             return
         self.admin_publish_button.configure(state="disabled")
@@ -2079,9 +2006,10 @@ class StormRadarApp:
             self.active_community_warnings = await self.loop.run_in_executor(
                 self.executor, client.active_community_warnings
             )
+            self._refresh_location_warning_banner()
         except Exception as error:
             self.status.set(f"Warning was not published: {type(error).__name__}: {error}")
-            messagebox.showerror("Warning not published", str(error), parent=self.root)
+            QMessageBox.critical(self.root, "Warning not published", str(error))
         else:
             self._warning_drawing_enabled = False
             self._warning_polygon_draft.clear()
@@ -2106,11 +2034,12 @@ class StormRadarApp:
         if not selected or selected[0] >= len(self._admin_warning_rows):
             return
         warning = self._admin_warning_rows[selected[0]]
-        if not messagebox.askyesno(
+        if QMessageBox.question(
+            self.root,
             "Cancel community warning",
             f"Cancel '{warning.get('headline', 'warning')}'?",
-            parent=self.root,
-        ):
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
             return
         self.loop.create_task(self._cancel_community_warning_task(str(warning["id"])))
 
@@ -2125,8 +2054,9 @@ class StormRadarApp:
             self.active_community_warnings = await self.loop.run_in_executor(
                 self.executor, client.active_community_warnings
             )
+            self._refresh_location_warning_banner()
         except Exception as error:
-            messagebox.showerror("Could not cancel warning", str(error), parent=self.root)
+            QMessageBox.critical(self.root, "Could not cancel warning", str(error))
         else:
             self._populate_admin_warning_list()
             self._draw_map()
@@ -2137,7 +2067,11 @@ class StormRadarApp:
             return
         selected = self.admin_report_list.curselection()
         if not selected or selected[0] >= len(self._admin_report_rows):
-            messagebox.showinfo("Select a report", "Choose a community report first.", parent=self.root)
+            QMessageBox.information(
+                self.root,
+                "Select a report",
+                "Choose a community report first.",
+            )
             return
         report = self._admin_report_rows[selected[0]]
         self.loop.create_task(
@@ -2165,7 +2099,7 @@ class StormRadarApp:
                 self.executor, client.recent_reports
             )
         except Exception as error:
-            messagebox.showerror("Report review failed", str(error), parent=self.root)
+            QMessageBox.critical(self.root, "Report review failed", str(error))
         else:
             self._render_community_reports()
             self.status.set(f"Community report marked {status}.")
@@ -3259,6 +3193,7 @@ class StormRadarApp:
                     )
                 else:
                     self.active_community_warnings = tuple(warnings_result)
+                    self._refresh_location_warning_banner()
                     self._record_source_success(
                         "Community warnings",
                         extra=f"{len(self.active_community_warnings)} active polygons",
@@ -5222,7 +5157,7 @@ class StormRadarApp:
         self.outlook_metric_combo.configure(state=outlook_controls_state)
         self._update_outlook_load_button()
         if self.map_mode == STORMANALYZER_MAP:
-            self.report_panel.configure(height=260)
+            self._set_report_panel_height(260)
             self.report_notebook.select(self.outlook_analysis_tab)
             if self._has_device_fix and self.location is not None:
                 self._outlook_location_source = "device"
@@ -5242,7 +5177,7 @@ class StormRadarApp:
                     "No device location set. Enter coordinates above to show a calculation."
                 )
         else:
-            self.report_panel.configure(height=150)
+            self._set_report_panel_height(150)
             if self.report_notebook.select() is self.outlook_analysis_tab:
                 self.report_notebook.select(0)
         if self.map_mode != DWD_WARNING_MAP:
@@ -5255,6 +5190,16 @@ class StormRadarApp:
         else:
             self.warning_detail.set("")
         self._draw_map()
+
+    def _set_report_panel_height(self, height: int) -> None:
+        splitter_height = self.map_splitter.height()
+        if splitter_height <= 0:
+            self.map_splitter.setSizes([520, height])
+            return
+        panel_height = min(height, max(110, splitter_height - 120))
+        self.map_splitter.setSizes(
+            [max(120, splitter_height - panel_height), panel_height]
+        )
 
     def _on_outlook_selection_change(self, *_args: Any) -> None:
         self._outlook_day = OUTLOOK_DAY_LABELS.index(self.outlook_day_var.get())
@@ -5823,6 +5768,10 @@ class StormRadarApp:
                 self.measure_button.configure(text="Measure distance")
             self._draw_map()
             return
+        matching_warnings = self._community_warnings_at(latitude, longitude)
+        if matching_warnings:
+            self._prompt_read_community_warning(matching_warnings[0])
+            return
         _terminal_progress(
             "Map",
             f"Selected map point {latitude:.4f}, {longitude:.4f} in {self.map_mode}.",
@@ -6074,14 +6023,28 @@ class StormRadarApp:
             ]
             if lines:
                 details.append(" | ".join(lines))
-        self.warning_detail.set(
-            "DWD warnings: "
-            + (
-                "  ||  ".join(details)
-                if details
-                else "Warning area found; no details returned."
-            )
+        warning_text = "\n\n".join(details) if details else "Warning area found; no details returned."
+        self.warning_detail.set("DWD warnings: " + warning_text.replace("\n", " | "))
+        answer = QMessageBox.question(
+            self.root,
+            "DWD warning at selected location",
+            f"{len(features)} official warning area(s) cover this point.\n\n"
+            "Would you like to read the full warning details?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
+        if answer == QMessageBox.StandardButton.Yes:
+            dialog = QMessageBox(self.root)
+            dialog.setIcon(QMessageBox.Icon.Warning)
+            dialog.setWindowTitle("Official DWD warning")
+            dialog.setTextFormat(Qt.TextFormat.PlainText)
+            dialog.setText("DWD warning details")
+            dialog.setInformativeText(
+                f"Selected location: {latitude:.4f}° N, {longitude:.4f}° E\n\n"
+                f"{warning_text}\n\n"
+                "Follow the official warning instructions and local authorities."
+            )
+            dialog.setStandardButtons(QMessageBox.StandardButton.Ok)
+            dialog.exec()
 
     def _on_map_pick(self, event: Any) -> None:
         if self._measurement_enabled or not event.ind:
@@ -6112,6 +6075,7 @@ class StormRadarApp:
         self.location = LocationFix(latitude, longitude, 0)
         self._has_device_fix = False
         self.location_status.set(f"Manual location: {latitude:.4f}, {longitude:.4f}")
+        self._refresh_location_warning_banner()
         self._center_on_location(self.location, initial=True)
         self._draw_map()
 
@@ -6209,6 +6173,7 @@ class StormRadarApp:
             f"Tracking · ±{location.accuracy_meters:.0f} m · "
             f"{location.latitude:.4f}, {location.longitude:.4f}"
         )
+        self._refresh_location_warning_banner()
         if (
             self.map_mode == STORMANALYZER_MAP
             and self._outlook_location_source in (None, "device")
@@ -6243,6 +6208,7 @@ class StormRadarApp:
         self.location_status.set("Location tracking stopped")
         self.location = None
         self._has_device_fix = False
+        self._refresh_location_warning_banner()
         if self._outlook_location_source == "device":
             self._outlook_location_source = None
             self.outlook_location_status.set(

@@ -182,18 +182,37 @@ create policy "StormChase admins can issue community warnings"
         and is_official = false
     );
 
-drop policy if exists "StormChase admins can update community warnings"
-    on public.storm_warnings;
-create policy "StormChase admins can update community warnings"
-    on public.storm_warnings for update to authenticated
-    using (public.is_stormchase_admin())
-    with check (
-        public.is_stormchase_admin()
-        and is_official = false
-    );
-
 grant select on public.storm_warnings to anon, authenticated;
-grant insert, update on public.storm_warnings to authenticated;
+grant insert on public.storm_warnings to authenticated;
+revoke update on public.storm_warnings from authenticated;
+
+create or replace function public.cancel_storm_warning(p_warning_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    if not public.is_stormchase_admin() then
+        raise exception using errcode = '42501',
+            message = 'Only StormChase administrators can cancel warnings.';
+    end if;
+
+    update public.storm_warnings
+    set status = 'cancelled'
+    where id = p_warning_id
+      and status = 'active'
+      and is_official = false;
+
+    if not found then
+        raise exception using errcode = 'P0002',
+            message = 'Active community warning was not found.';
+    end if;
+end;
+$$;
+
+revoke all on function public.cancel_storm_warning(uuid) from public, anon;
+grant execute on function public.cancel_storm_warning(uuid) to authenticated;
 
 create table if not exists public.storm_warning_audit (
     id bigint generated always as identity primary key,
@@ -217,6 +236,23 @@ create policy "Admins can read warning audit"
 revoke all on public.storm_warning_audit from anon, authenticated;
 grant select on public.storm_warning_audit to authenticated;
 
+create or replace function public.touch_storm_warning_updated_at()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+    new.updated_at := now();
+    return new;
+end;
+$$;
+
+revoke all on function public.touch_storm_warning_updated_at() from public, anon, authenticated;
+drop trigger if exists storm_warning_updated_at_trigger on public.storm_warnings;
+create trigger storm_warning_updated_at_trigger
+    before update on public.storm_warnings
+    for each row execute function public.touch_storm_warning_updated_at();
+
 create or replace function public.audit_storm_warning_changes()
 returns trigger
 language plpgsql
@@ -231,7 +267,6 @@ begin
         return new;
     end if;
 
-    new.updated_at := now();
     insert into public.storm_warning_audit
         (warning_id, actor_id, action, before_data, after_data)
     values (
@@ -252,7 +287,7 @@ $$;
 revoke all on function public.audit_storm_warning_changes() from public, anon, authenticated;
 drop trigger if exists storm_warning_audit_trigger on public.storm_warnings;
 create trigger storm_warning_audit_trigger
-    before insert or update on public.storm_warnings
+    after insert or update on public.storm_warnings
     for each row execute function public.audit_storm_warning_changes();
 
 -- Community reports start unverified. Moderators can move them through

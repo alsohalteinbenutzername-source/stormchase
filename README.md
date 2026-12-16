@@ -292,7 +292,15 @@ guarantee of signal coverage. Missing metadata means the overlay is omitted.
 ### Warning-admin setup
 
 Run [`supabase/007_warning_admin_and_moderation.sql`](./supabase/007_warning_admin_and_moderation.sql)
-after migrations 001 and 004. It creates the public read-only warning feed,
+after migrations 001 and 004, then run
+[`supabase/008_fix_warning_audit_trigger.sql`](./supabase/008_fix_warning_audit_trigger.sql).
+Then run
+[`supabase/009_admin_warning_cancellation_rpc.sql`](./supabase/009_admin_warning_cancellation_rpc.sql).
+Migrations 008 and 009 are required for projects that already ran 007. Migration
+008 ensures warning audit records are written after their warning row exists
+and preserves `updated_at` handling; migration 009 routes cancellation through
+a database-checked admin RPC rather than granting direct table updates.
+Together, these migrations create the public read-only warning feed,
 database-enforced admin-only issue/cancel permissions, warning audit records,
 report-verification states (`unverified`, `under_review`, `corroborated`,
 `rejected`), report-review audit records, and a five-minute warning-expiry job.
@@ -311,6 +319,12 @@ Only the project owner should run this statement. Membership is checked by a
 database function and enforced again by Row Level Security. A local setting,
 username, or client-side flag cannot grant admin access. Never put a Supabase
 `service_role` key in the desktop app.
+
+Active community warnings covering the selected device or manual location are
+shown as a colored banner above the map. Selecting a warning area on the map or
+the banner prompts to open its headline, severity, description, issue/expiry
+times, and unofficial-warning notice. On the DWD warning map, clicking a
+warning area checks for and offers the official DWD warning details.
 
 ### Community-warning severity levels
 

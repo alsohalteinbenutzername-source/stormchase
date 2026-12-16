@@ -567,6 +567,39 @@ class SupabaseDataContractTests(unittest.TestCase):
 
         self.assertEqual(self.client.recent_reports(), ())
 
+    def test_warning_cancellation_uses_admin_rpc(self) -> None:
+        self.client._session = _AuthSession(
+            access_token="access",
+            refresh_token="refresh",
+            user=AuthUser("user-1", "stormchaser_1"),
+            expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        )
+        with (
+            patch.object(self.client, "is_stormchase_admin", return_value=True),
+            patch.object(self.client, "_request") as request,
+        ):
+            self.client.cancel_community_warning(
+                "00000000-0000-0000-0000-000000000001"
+            )
+
+        request.assert_called_once_with(
+            "POST",
+            "/rest/v1/rpc/cancel_storm_warning",
+            payload={"p_warning_id": "00000000-0000-0000-0000-000000000001"},
+            access_token="access",
+        )
+
+    def test_active_community_warnings_include_detail_fields(self) -> None:
+        rows = [{"id": "warning-1", "threshold": "≥58 mph / 93 km/h"}]
+        with patch.object(self.client, "_table_rows", return_value=rows) as read_rows:
+            result = self.client.active_community_warnings()
+
+        self.assertEqual(result, tuple(rows))
+        query = read_rows.call_args.args[1]
+        self.assertIn("threshold", query["select"])
+        self.assertIn("created_by", query["select"])
+        self.assertIn("is_official", query["select"])
+
     def test_expired_report_session_is_cleared(self) -> None:
         self.client._session = _AuthSession(
             access_token="expired-access",

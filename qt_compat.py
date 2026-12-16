@@ -615,6 +615,13 @@ def apply_app_style(widget: QWidget) -> None:
             color: #66c5ad;
             border-bottom: 2px solid #66c5ad;
         }
+        QSplitter::handle:vertical {
+            background: #2a3b41;
+            height: 7px;
+            margin: 2px 6px;
+            border-radius: 3px;
+        }
+        QSplitter::handle:vertical:hover { background: #66c5ad; }
         QSlider::groove:horizontal {
             height: 5px;
             background: #26383e;

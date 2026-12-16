@@ -1054,8 +1054,8 @@ class SupabaseClient:
             "storm_warnings",
             {
                 "select": (
-                    "id,category,level,level_tag,headline,description,polygon,"
-                    "created_at,expires_at,status"
+                    "id,category,level,level_tag,threshold,headline,description,polygon,"
+                    "created_by,created_at,expires_at,status,is_official"
                 ),
                 "status": "eq.active",
                 "expires_at": f"gt.{datetime.now(timezone.utc).isoformat()}",
@@ -1108,10 +1108,9 @@ class SupabaseClient:
         if not self.is_stormchase_admin():
             raise SupabaseError("This account is not authorized to cancel community warnings.")
         self._request(
-            "PATCH",
-            "/rest/v1/storm_warnings",
-            query={"id": f"eq.{warning_id}", "status": "eq.active"},
-            payload={"status": "cancelled"},
+            "POST",
+            "/rest/v1/rpc/cancel_storm_warning",
+            payload={"p_warning_id": warning_id},
             access_token=token,
         )
 

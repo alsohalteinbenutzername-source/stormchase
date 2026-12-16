@@ -121,6 +121,57 @@ def validate_polygon(points: Any) -> list[list[float]]:
     return ring
 
 
+def point_in_warning_polygon(
+    latitude: float,
+    longitude: float,
+    polygon: Any,
+) -> bool:
+    """Return whether a geographic point lies inside or on a warning ring."""
+    if not math.isfinite(latitude) or not math.isfinite(longitude):
+        return False
+    if not isinstance(polygon, (list, tuple)) or len(polygon) < 4:
+        return False
+
+    inside = False
+    previous: tuple[float, float] | None = None
+    for point in polygon:
+        if not isinstance(point, (list, tuple)) or len(point) != 2:
+            return False
+        try:
+            current_longitude, current_latitude = float(point[0]), float(point[1])
+        except (TypeError, ValueError):
+            return False
+        if not math.isfinite(current_longitude) or not math.isfinite(current_latitude):
+            return False
+        if previous is not None:
+            previous_longitude, previous_latitude = previous
+            cross = (
+                (longitude - previous_longitude) * (current_latitude - previous_latitude)
+                - (latitude - previous_latitude) * (current_longitude - previous_longitude)
+            )
+            if (
+                abs(cross) <= 1e-10
+                and min(previous_longitude, current_longitude) - 1e-10
+                <= longitude
+                <= max(previous_longitude, current_longitude) + 1e-10
+                and min(previous_latitude, current_latitude) - 1e-10
+                <= latitude
+                <= max(previous_latitude, current_latitude) + 1e-10
+            ):
+                return True
+            if (current_latitude > latitude) != (previous_latitude > latitude):
+                crossing_longitude = (
+                    (previous_longitude - current_longitude)
+                    * (latitude - current_latitude)
+                    / (previous_latitude - current_latitude)
+                    + current_longitude
+                )
+                if longitude < crossing_longitude:
+                    inside = not inside
+        previous = (current_longitude, current_latitude)
+    return inside
+
+
 def validate_warning_payload(
     category: str,
     level: int,
@@ -152,7 +203,6 @@ def validate_warning_payload(
         "category": category,
         "level": level,
         "level_tag": tier.tag,
-        "level_title": tier.title,
         "threshold": tier.threshold,
         "headline": title,
         "description": body,
