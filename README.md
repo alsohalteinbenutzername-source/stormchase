@@ -60,12 +60,6 @@ confirmation of a tornado or an official warning. See the [DWD mesocyclone
 algorithm paper](https://journals.ametsoc.org/doi/10.1175/JTECH-D-16-0230.1)
 and [DWD radar product documentation](https://wetterdienst.readthedocs.io/en/latest/data/provider/dwd/radar/index.html).
 
-Historical replay is in progress. The intended mode presents the May 28, 2025
-RADOLAN YW precipitation archive with matching KONRAD3D storm tracks, starting
-at 17:30 Europe/Berlin and advancing every two minutes. YW is precipitation
-analysis, not dBZ reflectivity; velocity should be disabled in this mode. The
-files are in `Downloads\28may` and
-`Downloads\StormChase_2025-05-28\konrad3d`.
 
 The integrated publisher runs from this repository on its configured schedule; the app reads shared
 KONRAD3D tracking snapshots and movement predictions from Supabase when configured.
@@ -313,65 +307,3 @@ over an approximate Germany-wide coverage extent. The country outline in
 Admin 0 Countries (public domain) and supplies the outlook's simplified
 country borders and coastlines.
 
-## Historical replay handoff (unfinished)
-
-The user asked for a button-toggleable historical presentation starting at
-17:30 on May 28, 2025, using the provided RADOLAN YW archive and matching
-KONRAD3D snapshots. Keep the historical products synchronized, disable
-velocity, show each five-minute source scan for two real minutes, add a
-polished transition, and restore live mode when toggled off. The user clarified
-that YW is gauge-adjusted precipitation analysis, not reflectivity; label it
-**Precipitation (RADOLAN YW)** and never call it dBZ.
-
-### Work already done
-
-- `ui.py` has a **Historical replay** toggle, historical scan playback state,
-  a 120-second advance timer, a sweep animation, and rendering paths for
-  historical KONRAD3D cells and a radar frame. These changes have not been
-  visually tested.
-- `historical.py` and `tests/test_historical.py` were added. The scan discovery
-  pairs files by timestamp and uses the Berlin-local window 17:30–23:55
-  (15:30–21:55 UTC). **The loader is currently incorrect:** it passes YW bytes
-  to the ODIM/HDF5 `decode_radar_file`, so real historical playback fails.
-- The docs were updated to describe the intended layer, not a finished feature.
-
-### Verified facts and test results
-
-- Both supplied folders contain 288 files at five-minute intervals. The first
-  requested scan is 15:30 UTC (17:30 CEST); its XML timestamp is
-  `2025-05-28T15:30:00Z` and parses to 70 KONRAD3D cells.
-- The radar file starts with the `YW` RADOLAN header, is not HDF5, and has a
-  1100×900 grid. In the installed `wradlib` 2.9.7,
-  `wradlib.io.read_radolan_composite` decodes it as product type `YW`; its
-  RADOLAN mapping is rainfall rate (mm/h), while the raw YW source quantity is
-  precipitation amount (0.01 mm per 5 minutes). `wradlib.georef.get_radolan_grid`
-  must be called with the matching 1100×900 dimensions if used for georeferencing.
-- `py -3.12 -m unittest discover -s tests -p test_historical.py -v`: 3 tests
-  pass (currently mocks the bad decoder path).
-- `py -3.12 -m unittest discover -s tests -p test_tracking.py -v`: 6 tests
-  pass.
-- `py -3.12 -m py_compile historical.py ui.py tests\test_historical.py` passed.
-- Real archive loading was tried and failed with `RadarDataError` because the
-  YW file is not HDF5. `test_nowcast_disabled.py` also failed in its
-  `object.__new__` app stub because `_measurement_enabled` is absent; this is
-  unrelated to the historical work.
-
-### Next agent instructions
-
-1. Read `historical.py`, the historical methods in `ui.py`, and
-   `tests/test_historical.py` before editing. Preserve unrelated work.
-2. Replace the YW/HDF5 assumption with a RADOLAN YW loader using the installed
-   `wradlib` API. Preserve missing-data masking, timestamp, and the 1100×900
-   grid's geographic alignment. Confirm whether the UI should display the
-   source amount (mm/5 min) or wradlib's converted rate (mm/h); whatever is
-   chosen, label and scale the colorbar in those units.
-3. Give historical precipitation its own correct name, color scale, and
-   colorbar in the map renderer. Do not reuse the dBZ label or imply that YW
-   is reflectivity. Keep KONRAD3D snapshots synchronized with each scan and
-   hide unrelated live-only layers during historical mode.
-4. Verify the actual first and last archive scans, ensure the first displayed
-   time is 17:30 CEST, and test that each scan remains visible for 120 seconds.
-   Then run the focused historical/tracking tests and exercise the UI toggle,
-   velocity disablement, transition, and live-mode restoration.
-5. Review and update this handoff section when the feature is genuinely
-   working; the current implementation must not be reported as complete.
