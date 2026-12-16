@@ -1,6 +1,6 @@
 # StormChase
 
-StormChase is a Windows desktop radar viewer built with Tkinter. It fetches
+StormChase is a Windows desktop radar viewer built with PySide6. It fetches
 DWD reflectivity, radial velocity, rain echoes, and lightning locally while
 running. Supabase is used for pseudonymous report identities, community reports,
 and shared KONRAD3D cell-tracking and movement-prediction snapshots.
@@ -28,7 +28,7 @@ py -3.12 main.py
 ```
 
 In VS Code, select **StormChase desktop app** in Run and Debug and press F5 to
-open the app in its own window.
+open the PySide6 app in its own window.
 
 The map uses Esri World Imagery, shows Germany's country outline, and displays
 the required Esri imagery attribution. An internet connection is required for

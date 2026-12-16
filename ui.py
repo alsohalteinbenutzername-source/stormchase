@@ -4,11 +4,11 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+import importlib
 import json
 import math
+import os
 from pathlib import Path
-import tkinter as tk
-from tkinter import messagebox, ttk
 import time as time_module
 from typing import Any
 from urllib.parse import urlencode
@@ -17,9 +17,12 @@ from zoneinfo import ZoneInfo
 
 import matplotlib
 
-matplotlib.use("TkAgg")
+os.environ["QT_API"] = "pyside6"
+matplotlib.use("QtAgg")
 
-from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+# Load dateutil before PySide installs import hooks for lazy modules.
+importlib.import_module("matplotlib.dates")
+from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.cm import ScalarMappable
 from matplotlib.colors import Normalize
 from matplotlib.figure import Figure
@@ -27,7 +30,12 @@ import matplotlib.patheffects as path_effects
 from matplotlib.tri import Triangulation, UniformTriRefiner
 import numpy as np
 from PIL import Image, ImageDraw
-import customtkinter as ctk
+from PySide6.QtWidgets import (
+    QMessageBox,
+    QGridLayout,
+    QScrollArea,
+)
+import qt_compat as qt
 
 from loctrack import (
     LocationFix,
@@ -73,11 +81,11 @@ from calculations import (
 from stormanalyzer import analyze_general_weather, summarize_daily_outlook_environment
 
 
-BACKGROUND = "#11191e"
-PANEL = "#1a252b"
-FOREGROUND = "#e8edef"
-MUTED = "#a4b0b5"
-ACCENT = "#73b6a5"
+BACKGROUND = "#0b1116"
+PANEL = "#151f24"
+FOREGROUND = "#f1f5f6"
+MUTED = "#97a5aa"
+ACCENT = "#66c5ad"
 SEVERE_THRESHOLD_DBZ = 50.0
 DATA_REFRESH_SECONDS = 300
 SHARED_DATA_STALE_AFTER = timedelta(minutes=12)
@@ -129,36 +137,12 @@ GENERAL_WEATHER_MAP_SCALES = {
 }
 
 
-class AppButton(ctk.CTkButton):
-    """Shared muted button styling for the app's CustomTkinter controls."""
-
-    def __init__(self, master: Any, **kwargs: Any) -> None:
-        kwargs.setdefault("fg_color", "#293941")
-        kwargs.setdefault("hover_color", "#3a5057")
-        kwargs.setdefault("text_color", FOREGROUND)
-        kwargs.setdefault("corner_radius", 8)
-        kwargs.setdefault("height", 34)
-        kwargs.setdefault("font", ("Segoe UI", 10))
-        super().__init__(master, **kwargs)
+class AppButton(qt.Button):
+    """Shared button styling for the app's Qt controls."""
 
 
-class AppComboBox(ctk.CTkComboBox):
-    """Muted, rounded dropdown styling shared by the map controls."""
-
-    def __init__(self, master: Any, **kwargs: Any) -> None:
-        kwargs.setdefault("fg_color", "#202d33")
-        kwargs.setdefault("border_color", "#35454b")
-        kwargs.setdefault("button_color", "#293941")
-        kwargs.setdefault("button_hover_color", "#3a5057")
-        kwargs.setdefault("dropdown_fg_color", "#1a252b")
-        kwargs.setdefault("dropdown_hover_color", "#2b3b41")
-        kwargs.setdefault("text_color", FOREGROUND)
-        kwargs.setdefault("text_color_disabled", MUTED)
-        kwargs.setdefault("corner_radius", 8)
-        kwargs.setdefault("height", 32)
-        kwargs.setdefault("font", ("Segoe UI", 10))
-        kwargs.setdefault("dropdown_font", ("Segoe UI", 10))
-        super().__init__(master, **kwargs)
+class AppComboBox(qt.ComboBox):
+    """Styled dropdown shared by the map controls."""
 
 
 def _terminal_progress(area: str, message: str) -> None:
@@ -951,13 +935,12 @@ def derive_ecmwf_srh(payload: dict[str, Any]) -> dict[str, float]:
 class StormRadarApp:
 
 
-    def __init__(self, root: ctk.CTk) -> None:
+    def __init__(self, root: qt.Window) -> None:
         self.root = root
         _terminal_progress("App", "Starting StormChase and initializing local feeds.")
-        self.root.title("StormChase | Live Storm Radar")
-        self.root.geometry("1280x820")
-        self.root.minsize(1000, 680)
-        self.root.configure(fg_color=BACKGROUND)
+        self.root.setWindowTitle("StormChase | Live Storm Radar")
+        self.root.resize(1280, 820)
+        self.root.setMinimumSize(1000, 680)
 
         self.loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self.loop)
@@ -982,14 +965,14 @@ class StormRadarApp:
         self.radar_frame: RadarFrame | None = None
         self._radar_playback_frames: tuple[RadarFrame, ...] = ()
         self._radar_playback_index: int | None = None
-        self._radar_playback_after_id: str | None = None
+        self._radar_playback_after_id: int | None = None
         self._radar_playback_loading = False
         self._radar_playback_paused = False
         self._radar_playback_request_id = 0
         self._radar_playback_product: str | None = None
         self.radar_replay_button: AppButton | None = None
         self.radar_replay_pause_button: AppButton | None = None
-        self.radar_replay_slider: ctk.CTkSlider | None = None
+        self.radar_replay_slider: qt.Slider | None = None
         self.rain_cell_tracker = RainCellTracker()
         self.velocity_radar_frame: RadarFrame | None = None
         self.velocity_radar_site: VelocityRadarSite | None = None
@@ -1016,11 +999,11 @@ class StormRadarApp:
         self._basemap_image: np.ndarray | None = None
         self._basemap_extent: tuple[float, float, float, float] | None = None
         self._basemap_artist: Any | None = None
-        self._basemap_after_id: str | None = None
+        self._basemap_after_id: int | None = None
         self._basemap_requested_key: tuple[float, float, float, float, int, int] | None = None
         self._warning_image: np.ndarray | None = None
         self._warning_extent: tuple[float, float, float, float] | None = None
-        self._warning_after_id: str | None = None
+        self._warning_after_id: int | None = None
         self._warning_requested_key: tuple[float, float, float, float, int, int] | None = None
         self._weather_request_id = 0
         self._warning_click_request_id = 0
@@ -1076,161 +1059,29 @@ class StormRadarApp:
         _terminal_progress("App", "Startup complete; background refreshes are running.")
 
     def _build_ui(self) -> None:
-        ctk.set_appearance_mode("dark")
-        style = ttk.Style(self.root)
-        style.theme_use("clam")
-        style.configure(
-            "TFrame",
-            background=BACKGROUND,
-        )
-        style.configure(
-            "Panel.TFrame",
-            background=PANEL,
-        )
-        style.configure(
-            "Panel.TLabelframe",
-            background=PANEL,
-            bordercolor="#2b3940",
-            relief="solid",
-            borderwidth=1,
-        )
-        style.configure(
-            "Panel.TLabelframe.Label",
-            background=PANEL,
-            foreground=ACCENT,
-            font=("Segoe UI Semibold", 9),
-        )
-        style.configure(
-            "TLabel",
-            background=BACKGROUND,
-            foreground=FOREGROUND,
-            font=("Segoe UI", 10),
-        )
-        style.configure(
-            "Panel.TLabel",
-            background=PANEL,
-            foreground=FOREGROUND,
-            font=("Segoe UI", 10),
-        )
-        style.configure(
-            "Title.TLabel",
-            background=BACKGROUND,
-            foreground=FOREGROUND,
-            font=("Segoe UI Semibold", 21),
-        )
-        style.configure(
-            "Section.TLabel",
-            background=PANEL,
-            foreground=ACCENT,
-            font=("Segoe UI Semibold", 11),
-        )
-        style.configure(
-            "Status.TLabel",
-            background=BACKGROUND,
-            foreground=MUTED,
-            font=("Segoe UI", 9),
-        )
-        style.configure(
-            "TButton",
-            background="#293941",
-            foreground=FOREGROUND,
-            padding=(10, 6),
-            borderwidth=0,
-            focusthickness=0,
-        )
-        style.map(
-            "TButton",
-            background=[("disabled", "#202b30"), ("pressed", "#31454b"), ("active", "#35484e")],
-            foreground=[("disabled", "#77858a")],
-        )
-        style.configure(
-            "TEntry",
-            fieldbackground="#111a1f",
-            foreground=FOREGROUND,
-            insertcolor=FOREGROUND,
-            bordercolor="#35454b",
-            lightcolor="#35454b",
-            darkcolor="#35454b",
-            padding=(7, 5),
-        )
-        style.map(
-            "TEntry",
-            bordercolor=[("focus", ACCENT)],
-            lightcolor=[("focus", ACCENT)],
-            darkcolor=[("focus", ACCENT)],
-        )
-        style.configure(
-            "TCombobox",
-            fieldbackground="#202d33",
-            background="#293941",
-            foreground=FOREGROUND,
-            arrowcolor=FOREGROUND,
-            bordercolor="#35454b",
-            lightcolor="#35454b",
-            darkcolor="#35454b",
-            padding=(7, 4),
-        )
-        style.map(
-            "TCombobox",
-            fieldbackground=[("readonly", "#202d33"), ("disabled", "#1c272c")],
-            foreground=[("readonly", FOREGROUND), ("disabled", MUTED)],
-            selectbackground=[("readonly", "#202d33")],
-            selectforeground=[("readonly", FOREGROUND)],
-            bordercolor=[("focus", ACCENT)],
-        )
-        style.configure(
-            "TNotebook",
-            background=PANEL,
-            borderwidth=0,
-            tabmargins=(3, 3, 3, 0),
-        )
-        style.configure(
-            "TNotebook.Tab",
-            background="#202d33",
-            foreground=MUTED,
-            padding=(12, 7),
-            borderwidth=0,
-        )
-        style.map(
-            "TNotebook.Tab",
-            background=[("selected", "#2b3b41"), ("active", "#26363c")],
-            foreground=[("selected", FOREGROUND), ("active", FOREGROUND)],
-        )
-        style.configure(
-            "TScrollbar",
-            background="#35454b",
-            troughcolor="#141e23",
-            bordercolor="#141e23",
-            arrowcolor=MUTED,
-            gripcount=0,
-        )
+        qt.apply_app_style(self.root)
+        self.status = qt.StringVar()
+        self.location_status = qt.StringVar()
+        self.lightning_status = qt.StringVar()
+        self.alert_status = qt.StringVar()
+        self.weather_detail = qt.StringVar()
+        self.warning_detail = qt.StringVar()
+        self.cell_detail = qt.StringVar()
+        self.auth_status = qt.StringVar(value="Set a report username")
+        self.latitude_input = qt.StringVar()
+        self.longitude_input = qt.StringVar()
+        self.measure_status = qt.StringVar(value="Click two map points to measure distance")
 
-        self.status = tk.StringVar()
-        self.location_status = tk.StringVar()
-        self.lightning_status = tk.StringVar()
-        self.alert_status = tk.StringVar()
-        self.weather_detail = tk.StringVar()
-        self.warning_detail = tk.StringVar()
-        self.cell_detail = tk.StringVar()
-        self.auth_status = tk.StringVar(value="Set a report username")
-        self.latitude_input = tk.StringVar()
-        self.longitude_input = tk.StringVar()
-        self.measure_status = tk.StringVar(value="Click two map points to measure distance")
-
-        header = ctk.CTkFrame(
-            self.root,
-            fg_color="transparent",
-            corner_radius=0,
-        )
+        header = qt.Frame(self.root, fg_color="transparent")
         header.pack(fill="x", padx=22, pady=(16, 10))
-        ttk.Label(header, text="STORMCHASE", style="Title.TLabel").pack(side="left")
+        qt.Label(header, text="STORMCHASE", style="Title.TLabel").pack(side="left")
         self.auth_button = AppButton(
             header,
             text="Set username",
             command=self._on_auth_button,
         )
         self.auth_button.pack(side="right", pady=(5, 0), padx=(8, 0))
-        ttk.Label(
+        qt.Label(
             header,
             textvariable=self.auth_status,
             style="Status.TLabel",
@@ -1238,13 +1089,13 @@ class StormRadarApp:
         AppButton(header, text="Refresh data", command=self.refresh_data).pack(
             side="right", pady=(5, 0)
         )
-        ttk.Label(
+        qt.Label(
             header,
             textvariable=self.lightning_status,
             style="Status.TLabel",
         ).pack(side="right", padx=(0, 12), pady=(5, 0))
 
-        body = ctk.CTkFrame(
+        body = qt.Frame(
             self.root,
             fg_color="transparent",
             corner_radius=0,
@@ -1253,18 +1104,18 @@ class StormRadarApp:
         body.columnconfigure(1, weight=1)
         body.rowconfigure(0, weight=1)
 
-        sidebar = ctk.CTkFrame(
+        sidebar = qt.Frame(
             body,
             fg_color=PANEL,
             corner_radius=12,
             width=270,
         )
+        sidebar.setObjectName("sidebar")
         sidebar.grid(row=0, column=0, sticky="nsw", padx=(0, 12))
-        sidebar.grid_propagate(False)
-        sidebar_content = ttk.Frame(sidebar, style="Panel.TFrame", padding=14)
+        sidebar_content = qt.Frame(sidebar, padding=14)
         sidebar_content.pack(fill="both", expand=True)
-        ttk.Label(sidebar_content, text="LOCATION", style="Section.TLabel").pack(anchor="w")
-        ttk.Label(
+        qt.Label(sidebar_content, text="LOCATION", style="Section.TLabel").pack(anchor="w")
+        qt.Label(
             sidebar_content,
             text="Device location is used only after you opt in. It stays on this device.",
             style="Panel.TLabel",
@@ -1281,15 +1132,15 @@ class StormRadarApp:
             text="Stop location tracking",
             command=self.stop_location_tracking,
         ).pack(fill="x", pady=(6, 8))
-        ttk.Label(sidebar_content, text="USE COORDINATES INSTEAD", style="Section.TLabel").pack(
+        qt.Label(sidebar_content, text="USE COORDINATES INSTEAD", style="Section.TLabel").pack(
             anchor="w"
         )
-        coordinate_row = ttk.Frame(sidebar_content, style="Panel.TFrame")
+        coordinate_row = qt.Frame(sidebar_content)
         coordinate_row.pack(fill="x", pady=(8, 6))
-        ttk.Entry(coordinate_row, textvariable=self.latitude_input, width=10).pack(
+        qt.Entry(coordinate_row, textvariable=self.latitude_input, width=10).pack(
             side="left"
         )
-        ttk.Entry(coordinate_row, textvariable=self.longitude_input, width=10).pack(
+        qt.Entry(coordinate_row, textvariable=self.longitude_input, width=10).pack(
             side="left", padx=(6, 0)
         )
         AppButton(
@@ -1303,7 +1154,7 @@ class StormRadarApp:
             command=self._toggle_measurement,
         )
         self.measure_button.pack(fill="x", pady=(6, 0))
-        ttk.Label(
+        qt.Label(
             sidebar_content,
             textvariable=self.measure_status,
             style="Status.TLabel",
@@ -1311,10 +1162,10 @@ class StormRadarApp:
             justify="left",
         ).pack(anchor="w", pady=(3, 0))
 
-        ttk.Label(sidebar_content, text="STORM CELLS", style="Section.TLabel").pack(
+        qt.Label(sidebar_content, text="STORM CELLS", style="Section.TLabel").pack(
             anchor="w", pady=(20, 7)
         )
-        self.cell_list = tk.Listbox(
+        self.cell_list = qt.Listbox(
             sidebar_content,
             height=12,
             bg="#131d22",
@@ -1330,7 +1181,7 @@ class StormRadarApp:
         )
         self.cell_list.pack(fill="both", expand=True)
         self.cell_list.bind("<<ListboxSelect>>", self._on_cell_list_select)
-        ttk.Label(
+        qt.Label(
             sidebar_content,
             textvariable=self.cell_detail,
             style="Panel.TLabel",
@@ -1352,19 +1203,20 @@ class StormRadarApp:
         )
         self.copy_cell_button.pack(fill="x", pady=(6, 0))
 
-        map_panel = ctk.CTkFrame(
+        map_panel = qt.Frame(
             body,
             fg_color=PANEL,
             corner_radius=12,
         )
+        map_panel.setObjectName("map-panel")
         map_panel.grid(row=0, column=1, sticky="nsew")
-        map_content = ttk.Frame(map_panel, style="Panel.TFrame", padding=10)
+        map_content = qt.Frame(map_panel, padding=10)
         map_content.pack(fill="both", expand=True)
         map_content.rowconfigure(2, weight=1)
         map_content.columnconfigure(0, weight=1)
-        map_toolbar = ttk.Frame(map_content, style="Panel.TFrame")
+        map_toolbar = qt.Frame(map_content)
         map_toolbar.grid(row=0, column=0, sticky="ew", padx=8, pady=(2, 6))
-        self.map_mode_var = tk.StringVar(value=LIVE_MAP)
+        self.map_mode_var = qt.StringVar(value=LIVE_MAP)
         self.map_mode_combo = AppComboBox(
             map_toolbar,
             variable=self.map_mode_var,
@@ -1374,7 +1226,7 @@ class StormRadarApp:
         )
         self.map_mode_combo.pack(side="left", padx=(12, 0))
         self.map_mode_var.trace_add("write", self._on_map_mode_change)
-        self.radar_product_var = tk.StringVar(value=REFLECTIVITY_RADAR)
+        self.radar_product_var = qt.StringVar(value=REFLECTIVITY_RADAR)
         self.radar_product_combo = AppComboBox(
             map_toolbar,
             variable=self.radar_product_var,
@@ -1391,14 +1243,14 @@ class StormRadarApp:
             command=self._toggle_radar_playback,
         )
         self.radar_replay_button.pack(side="left", padx=(6, 0))
-        self.radar_product_status = tk.StringVar(value="Reflectivity: waiting for data")
-        ttk.Label(
+        self.radar_product_status = qt.StringVar(value="Reflectivity: waiting for data")
+        qt.Label(
             map_toolbar,
             textvariable=self.radar_product_status,
             style="Status.TLabel",
         ).pack(side="left", padx=(8, 0))
-        self.outlook_day_var = tk.StringVar(value="Day 1")
-        self.outlook_metric_var = tk.StringVar(value="Overall risk")
+        self.outlook_day_var = qt.StringVar(value="Day 1")
+        self.outlook_metric_var = qt.StringVar(value="Overall risk")
         self.outlook_day_combo = AppComboBox(
             map_toolbar, variable=self.outlook_day_var,
             values=OUTLOOK_DAY_LABELS, state="readonly", width=92,
@@ -1451,14 +1303,14 @@ class StormRadarApp:
             width=64,
             command=self._reset_map_zoom,
         ).pack(side="right")
-        replay_controls = ttk.Frame(map_content, style="Panel.TFrame")
+        replay_controls = qt.Frame(map_content)
         replay_controls.grid(row=1, column=0, sticky="ew", padx=8, pady=(0, 6))
-        ttk.Label(
+        qt.Label(
             replay_controls,
             text="RADAR REPLAY",
             style="Status.TLabel",
         ).pack(side="left", padx=(4, 10))
-        self.radar_replay_slider = ctk.CTkSlider(
+        self.radar_replay_slider = qt.Slider(
             replay_controls,
             from_=0,
             to=1,
@@ -1483,40 +1335,44 @@ class StormRadarApp:
         self.radar_replay_pause_button.pack(side="right", padx=(0, 4))
         self.figure = Figure(figsize=(8, 6), dpi=100, facecolor=PANEL)
         self.axes = self.figure.add_subplot(111)
-        self.map_canvas = FigureCanvasTkAgg(self.figure, master=map_content)
-        self.map_canvas.get_tk_widget().grid(row=2, column=0, sticky="nsew")
+        self.map_canvas = FigureCanvasQTAgg(self.figure)
+        self.map_canvas.setParent(map_content)
+        map_layout = map_content.layout()
+        if not isinstance(map_layout, QGridLayout):
+            raise RuntimeError("The map content requires a grid layout.")
+        map_layout.addWidget(self.map_canvas, 2, 0)
         self.map_canvas.mpl_connect("pick_event", self._on_map_pick)
         self.map_canvas.mpl_connect("button_press_event", self._on_map_click)
         self.map_canvas.mpl_connect("scroll_event", self._on_map_scroll)
         self.map_canvas.mpl_connect("resize_event", self._on_map_resize)
         self.map_canvas.mpl_connect("draw_event", self._on_map_draw_complete)
-        report_panel = ttk.LabelFrame(
+        report_panel = qt.LabelFrame(
             map_content,
             text="Details and community reports",
             style="Panel.TLabelframe",
             padding=(6, 4),
             height=150,
         )
+        report_panel.setObjectName("report-card")
         self.report_panel = report_panel
         report_panel.grid(row=3, column=0, sticky="ew", padx=8, pady=(8, 2))
-        report_panel.grid_propagate(False)
         report_panel.columnconfigure(0, weight=1)
         report_panel.rowconfigure(0, weight=1)
-        self.report_notebook = ttk.Notebook(report_panel)
+        self.report_notebook = qt.Notebook(report_panel)
         self.report_notebook.grid(row=0, column=0, sticky="nsew")
-        details_tab = ttk.Frame(self.report_notebook)
-        community_tab = ttk.Frame(self.report_notebook)
+        details_tab = qt.Frame(self.report_notebook)
+        community_tab = qt.Frame(self.report_notebook)
         details_tab.columnconfigure(0, weight=1)
         details_tab.rowconfigure(0, weight=1)
         community_tab.columnconfigure(0, weight=1)
         community_tab.rowconfigure(0, weight=1)
         self.report_notebook.add(details_tab, text="Details")
         self.report_notebook.add(community_tab, text="Community")
-        self.diagnostics_tab = ttk.Frame(self.report_notebook)
+        self.diagnostics_tab = qt.Frame(self.report_notebook)
         self.diagnostics_tab.columnconfigure(0, weight=1)
         self.diagnostics_tab.rowconfigure(0, weight=1)
         self.report_notebook.add(self.diagnostics_tab, text="Data status")
-        self.diagnostics_text = tk.Text(
+        self.diagnostics_text = qt.Text(
             self.diagnostics_tab,
             height=5,
             wrap="word",
@@ -1528,17 +1384,10 @@ class StormRadarApp:
             font=("Consolas", 8),
         )
         self.diagnostics_text.grid(row=0, column=0, sticky="nsew")
-        diagnostics_scrollbar = ttk.Scrollbar(
-            self.diagnostics_tab,
-            orient="vertical",
-            command=self.diagnostics_text.yview,
-        )
-        diagnostics_scrollbar.grid(row=0, column=1, sticky="ns")
-        self.diagnostics_text.configure(yscrollcommand=diagnostics_scrollbar.set)
-        self.outlook_analysis_tab = ttk.Frame(self.report_notebook)
+        self.outlook_analysis_tab = qt.Frame(self.report_notebook)
         self.report_notebook.add(self.outlook_analysis_tab, text="Outlook analysis")
         self._build_outlook_analysis_tab()
-        self.report_text = tk.Text(
+        self.report_text = qt.Text(
             details_tab,
             height=4,
             wrap="word",
@@ -1551,14 +1400,7 @@ class StormRadarApp:
             font=("Segoe UI", 9),
         )
         self.report_text.grid(row=0, column=0, sticky="nsew")
-        report_scrollbar = ttk.Scrollbar(
-            details_tab,
-            orient="vertical",
-            command=self.report_text.yview,
-        )
-        report_scrollbar.grid(row=0, column=1, sticky="ns")
-        self.report_text.configure(yscrollcommand=report_scrollbar.set)
-        self.community_report_text = tk.Text(
+        self.community_report_text = qt.Text(
             community_tab,
             height=4,
             wrap="word",
@@ -1570,76 +1412,47 @@ class StormRadarApp:
             font=("Segoe UI", 9),
         )
         self.community_report_text.grid(row=0, column=0, sticky="nsew")
-        community_scrollbar = ttk.Scrollbar(
-            community_tab,
-            orient="vertical",
-            command=self.community_report_text.yview,
-        )
-        community_scrollbar.grid(row=0, column=1, sticky="ns")
-        self.community_report_text.configure(yscrollcommand=community_scrollbar.set)
         self.weather_detail.trace_add("write", self._render_click_reports)
         self.warning_detail.trace_add("write", self._render_click_reports)
         self._draw_map()
         self._refresh_diagnostics()
 
     def _build_outlook_analysis_tab(self) -> None:
-        self.outlook_analysis_tab.columnconfigure(0, weight=1)
-        self.outlook_analysis_tab.rowconfigure(0, weight=1)
-        canvas = tk.Canvas(
-            self.outlook_analysis_tab,
-            bg=PANEL,
-            highlightthickness=0,
-        )
-        scrollbar = ttk.Scrollbar(
-            self.outlook_analysis_tab,
-            orient="vertical",
-            command=canvas.yview,
-        )
-        canvas.configure(yscrollcommand=scrollbar.set)
-        canvas.grid(row=0, column=0, sticky="nsew")
-        scrollbar.grid(row=0, column=1, sticky="ns")
-        content = ttk.Frame(canvas, style="Panel.TFrame", padding=10)
-        content_window = canvas.create_window((0, 0), window=content, anchor="nw")
-        content.bind(
-            "<Configure>",
-            lambda _event: canvas.configure(scrollregion=canvas.bbox("all")),
-        )
-        canvas.bind(
-            "<Configure>",
-            lambda event: canvas.itemconfigure(content_window, width=event.width),
-        )
-        canvas.bind(
-            "<MouseWheel>",
-            lambda event: canvas.yview_scroll(-int(event.delta / 120), "units"),
-        )
+        layout = QGridLayout(self.outlook_analysis_tab)
+        layout.setContentsMargins(0, 0, 0, 0)
+        scroll_area = QScrollArea(self.outlook_analysis_tab)
+        scroll_area.setWidgetResizable(True)
+        layout.addWidget(scroll_area, 0, 0)
+        content = qt.Frame(scroll_area, padding=10)
+        scroll_area.setWidget(content)
 
-        coordinates_box = ttk.LabelFrame(
+        coordinates_box = qt.LabelFrame(
             content,
             text="Calculation location",
             style="Panel.TLabelframe",
             padding=8,
         )
         coordinates_box.pack(fill="x", pady=(0, 10))
-        self.outlook_latitude_input = tk.StringVar()
-        self.outlook_longitude_input = tk.StringVar()
-        ttk.Label(coordinates_box, text="Latitude", style="Panel.TLabel").grid(
+        self.outlook_latitude_input = qt.StringVar()
+        self.outlook_longitude_input = qt.StringVar()
+        qt.Label(coordinates_box, text="Latitude").grid(
             row=0,
             column=0,
             sticky="w",
             padx=(0, 6),
         )
-        ttk.Entry(
+        qt.Entry(
             coordinates_box,
             textvariable=self.outlook_latitude_input,
             width=14,
         ).grid(row=0, column=1, sticky="w", padx=(0, 14))
-        ttk.Label(coordinates_box, text="Longitude", style="Panel.TLabel").grid(
+        qt.Label(coordinates_box, text="Longitude").grid(
             row=0,
             column=2,
             sticky="w",
             padx=(0, 6),
         )
-        ttk.Entry(
+        qt.Entry(
             coordinates_box,
             textvariable=self.outlook_longitude_input,
             width=14,
@@ -1649,26 +1462,26 @@ class StormRadarApp:
             text="Use coordinates",
             command=self._set_manual_outlook_location,
         ).grid(row=0, column=4, sticky="w")
-        self.outlook_location_status = tk.StringVar(
+        self.outlook_location_status = qt.StringVar(
             value="No device location set. Enter coordinates to show a calculation."
         )
-        ttk.Label(
+        qt.Label(
             coordinates_box,
             textvariable=self.outlook_location_status,
             style="Status.TLabel",
         ).grid(row=1, column=0, columnspan=5, sticky="w", pady=(6, 0))
 
-        current_box = ttk.LabelFrame(
+        current_box = qt.LabelFrame(
             content,
             text="Current outlook calculation",
             style="Panel.TLabelframe",
             padding=8,
         )
         current_box.pack(fill="x", pady=(0, 10))
-        self.outlook_calculation_text = tk.StringVar(
+        self.outlook_calculation_text = qt.StringVar(
             value="Enter coordinates or enable device location to show a calculation."
         )
-        ttk.Label(
+        qt.Label(
             current_box,
             textvariable=self.outlook_calculation_text,
             style="Panel.TLabel",
@@ -1676,17 +1489,17 @@ class StormRadarApp:
             wraplength=900,
         ).pack(anchor="w", fill="x")
 
-        general_weather_box = ttk.LabelFrame(
+        general_weather_box = qt.LabelFrame(
             content,
             text="General weather",
             style="Panel.TLabelframe",
             padding=8,
         )
         general_weather_box.pack(fill="x", pady=(0, 10))
-        self.general_weather_text = tk.StringVar(
+        self.general_weather_text = qt.StringVar(
             value="General-weather forecast will appear here when available."
         )
-        ttk.Label(
+        qt.Label(
             general_weather_box,
             textvariable=self.general_weather_text,
             style="Panel.TLabel",
@@ -1694,7 +1507,7 @@ class StormRadarApp:
             wraplength=900,
         ).pack(anchor="w", fill="x")
 
-        manual_box = ttk.LabelFrame(
+        manual_box = qt.LabelFrame(
             content,
             text="Manual environment calculation",
             style="Panel.TLabelframe",
@@ -1716,20 +1529,20 @@ class StormRadarApp:
             ("lapse", "Lapse rate (°C/km)", "6.5"),
             ("lcl", "LCL (m)", "1000"),
         )
-        self.manual_outlook_inputs: dict[str, tk.StringVar] = {}
+        self.manual_outlook_inputs: dict[str, qt.StringVar] = {}
         for index, (key, label, default) in enumerate(fields):
             row = index // 2
             column = (index % 2) * 2
-            value = tk.StringVar(value=default)
+            value = qt.StringVar(value=default)
             self.manual_outlook_inputs[key] = value
-            ttk.Label(manual_box, text=label, style="Panel.TLabel").grid(
+            qt.Label(manual_box, text=label).grid(
                 row=row,
                 column=column,
                 sticky="w",
                 padx=(0, 6),
                 pady=3,
             )
-            ttk.Entry(manual_box, textvariable=value, width=12).grid(
+            qt.Entry(manual_box, textvariable=value, width=12).grid(
                 row=row,
                 column=column + 1,
                 sticky="ew",
@@ -1738,14 +1551,14 @@ class StormRadarApp:
             )
         manual_box.columnconfigure(1, weight=1)
         manual_box.columnconfigure(3, weight=1)
-        advanced_box = ttk.LabelFrame(
+        advanced_box = qt.LabelFrame(
             manual_box,
             text="Required near-surface tornado inputs",
             style="Panel.TLabelframe",
             padding=6,
         )
         advanced_box.grid(row=6, column=0, columnspan=4, sticky="ew", pady=(6, 0))
-        ttk.Label(
+        qt.Label(
             advanced_box,
             text=(
                 "All fields are required. Enter "
@@ -1766,16 +1579,16 @@ class StormRadarApp:
         for index, (key, label, default) in enumerate(profile_fields):
             row = index // 2 + 1
             column = (index % 2) * 2
-            value = tk.StringVar(value=default)
+            value = qt.StringVar(value=default)
             self.manual_outlook_inputs[key] = value
-            ttk.Label(advanced_box, text=label, style="Panel.TLabel").grid(
+            qt.Label(advanced_box, text=label).grid(
                 row=row,
                 column=column,
                 sticky="w",
                 padx=(0, 6),
                 pady=3,
             )
-            ttk.Entry(advanced_box, textvariable=value, width=12).grid(
+            qt.Entry(advanced_box, textvariable=value, width=12).grid(
                 row=row,
                 column=column + 1,
                 sticky="ew",
@@ -1784,14 +1597,14 @@ class StormRadarApp:
             )
         advanced_box.columnconfigure(1, weight=1)
         advanced_box.columnconfigure(3, weight=1)
-        composite_box = ttk.LabelFrame(
+        composite_box = qt.LabelFrame(
             manual_box,
             text="SPC effective-layer composite inputs",
             style="Panel.TLabelframe",
             padding=6,
         )
         composite_box.grid(row=8, column=0, columnspan=4, sticky="ew", pady=(6, 0))
-        ttk.Label(
+        qt.Label(
             composite_box,
             text=(
                 "Enter effective-layer values here; these are distinct from the "
@@ -1811,16 +1624,16 @@ class StormRadarApp:
         for index, (key, label, default) in enumerate(composite_fields):
             row = index // 2 + 1
             column = (index % 2) * 2
-            value = tk.StringVar(value=default)
+            value = qt.StringVar(value=default)
             self.manual_outlook_inputs[key] = value
-            ttk.Label(composite_box, text=label, style="Panel.TLabel").grid(
+            qt.Label(composite_box, text=label).grid(
                 row=row,
                 column=column,
                 sticky="w",
                 padx=(0, 6),
                 pady=3,
             )
-            ttk.Entry(composite_box, textvariable=value, width=12).grid(
+            qt.Entry(composite_box, textvariable=value, width=12).grid(
                 row=row,
                 column=column + 1,
                 sticky="ew",
@@ -1834,10 +1647,10 @@ class StormRadarApp:
             text="Calculate manual risk",
             command=self._calculate_manual_outlook,
         ).grid(row=9, column=0, columnspan=4, sticky="w", pady=(8, 4))
-        self.manual_outlook_result = tk.StringVar(
+        self.manual_outlook_result = qt.StringVar(
             value="Enter environmental values and calculate a manual storm-risk assessment."
         )
-        ttk.Label(
+        qt.Label(
             manual_box,
             textvariable=self.manual_outlook_result,
             style="Panel.TLabel",
@@ -2780,17 +2593,17 @@ class StormRadarApp:
         )
 
         self.diagnostics_text.configure(state="normal")
-        self.diagnostics_text.delete("1.0", tk.END)
+        self.diagnostics_text.delete("1.0", qt.END)
         self.diagnostics_text.insert("1.0", "\n".join(lines))
         self.diagnostics_text.configure(state="disabled")
 
     def copy_selected_cell_summary(self) -> None:
         cell = self.selected_cell
         if cell is None:
-            messagebox.showinfo(
+            QMessageBox.information(
+                self.root,
                 "Select a cell",
                 "Select a storm cell or rain echo first.",
-                parent=self.root,
             )
             return
 
@@ -3016,29 +2829,26 @@ class StormRadarApp:
 
     def _open_auth_dialog(self) -> None:
         if self.supabase is None:
-            messagebox.showerror(
+            QMessageBox.critical(
+                self.root,
                 "Supabase not configured",
                 self.supabase_configuration_error or "Supabase is unavailable.",
-                parent=self.root,
             )
             return
-        dialog = tk.Toplevel(self.root)
-        dialog.title("Set report username")
-        dialog.transient(self.root)
-        dialog.resizable(False, False)
-        dialog.grab_set()
-        frame = ttk.Frame(dialog, padding=18)
+        dialog = qt.Dialog(self.root)
+        dialog.setWindowTitle("Set report username")
+        frame = qt.Frame(dialog, padding=18)
         frame.pack(fill="both", expand=True)
-        ttk.Label(frame, text="Username").grid(row=0, column=0, sticky="w", pady=4)
-        username_entry = ttk.Entry(frame, width=36)
+        qt.Label(frame, text="Username").grid(row=0, column=0, sticky="w", pady=4)
+        username_entry = qt.Entry(frame, width=36)
         username_entry.grid(row=0, column=1, sticky="ew", pady=4)
-        status_text = tk.StringVar(
+        status_text = qt.StringVar(
             value=(
                 "3–24 letters, numbers, or underscores. This name is permanent "
                 "for this device and cannot be recovered if its saved identity is lost."
             )
         )
-        ttk.Label(
+        qt.Label(
             frame,
             textvariable=status_text,
             wraplength=320,
@@ -3065,12 +2875,14 @@ class StormRadarApp:
         save_button.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
         frame.columnconfigure(1, weight=1)
         username_entry.focus_set()
+        dialog.setFixedSize(dialog.sizeHint())
+        dialog.grab_set()
 
     async def _set_reporter_username(
         self,
         username: str,
-        dialog: tk.Toplevel,
-        status_text: tk.StringVar,
+        dialog: qt.Dialog,
+        status_text: qt.StringVar,
         save_button: AppButton,
     ) -> None:
         client = self.supabase
@@ -3088,7 +2900,7 @@ class StormRadarApp:
                 f"Could not set reporter identity: {type(error).__name__}: {error}"
             )
             save_button.configure(state="normal")
-            dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
+            dialog.protocol("WM_DELETE_WINDOW", dialog.close)
             return
 
         self.auth_user = user
@@ -3100,7 +2912,8 @@ class StormRadarApp:
         self._render_community_reports()
         if dialog.winfo_exists():
             dialog.grab_release()
-            dialog.destroy()
+            dialog.protocol("WM_DELETE_WINDOW", dialog.close)
+            dialog.close()
         try:
             self.community_reports = await self.loop.run_in_executor(
                 self.executor,
@@ -3129,7 +2942,7 @@ class StormRadarApp:
                 entries.append(f"{username} · {created_at} · {cell_id}\n{body}")
             content = "\n\n".join(entries)
         self.community_report_text.configure(state="normal")
-        self.community_report_text.delete("1.0", tk.END)
+        self.community_report_text.delete("1.0", qt.END)
         self.community_report_text.insert("1.0", content)
         self.community_report_text.configure(state="disabled")
 
@@ -3203,7 +3016,7 @@ class StormRadarApp:
             if self.selected_cell is not None
             else None
         )
-        self.cell_list.delete(0, tk.END)
+        self.cell_list.delete(0, qt.END)
         self._visible_cells = []
         for cell in storm_cells:
             intensity = (
@@ -3212,7 +3025,7 @@ class StormRadarApp:
                 else ""
             )
             self.cell_list.insert(
-                tk.END,
+                qt.END,
                 f"KONRAD3D  {cell.identifier}{intensity}",
             )
             self._visible_cells.append(cell)
@@ -3232,7 +3045,7 @@ class StormRadarApp:
             self._select_cell(selected_index)
         for cell in rain_cells:
             self.cell_list.insert(
-                tk.END,
+                qt.END,
                 f"RAIN  {cell.max_reflectivity_dbz:.0f} dBZ · {cell.identifier}",
             )
             self._visible_cells.append(cell)
@@ -3356,7 +3169,7 @@ class StormRadarApp:
             self.map_mode == LIVE_MAP
             and not radar_replay_active
         )
-        map_background = "white" if outlook_mode else "#101b22"
+        map_background = "white" if outlook_mode else "#0d161b"
         map_text = "#263238" if outlook_mode else MUTED
         self.figure.set_facecolor("white" if outlook_mode else PANEL)
         self.axes.set_facecolor(map_background)
@@ -3365,9 +3178,9 @@ class StormRadarApp:
         self.axes.set_xlabel("Longitude", color=map_text)
         self.axes.set_ylabel("Latitude", color=map_text)
         self.axes.tick_params(colors=map_text)
-        self.axes.grid(color="#53636b", alpha=0.18 if outlook_mode else 0.28, linestyle=":")
+        self.axes.grid(color="#53636b", alpha=0.18 if outlook_mode else 0.22, linestyle=":")
         for spine in self.axes.spines.values():
-            spine.set_color("#52636c" if not outlook_mode else "#68757a")
+            spine.set_color("#33464d" if not outlook_mode else "#68757a")
 
         self._basemap_artist = None
         if not outlook_mode and self._basemap_image is not None and self._basemap_extent is not None:
@@ -4211,9 +4024,8 @@ class StormRadarApp:
     def _schedule_basemap_refresh(self) -> None:
         if self._closed:
             return
-        widget = self.map_canvas.get_tk_widget()
-        canvas_width = widget.winfo_width()
-        canvas_height = widget.winfo_height()
+        canvas_width = self.map_canvas.width()
+        canvas_height = self.map_canvas.height()
         if canvas_width <= 1 or canvas_height <= 1:
             return
         width = min(max(canvas_width, 640), 1200)
@@ -4268,7 +4080,7 @@ class StormRadarApp:
                 )
         else:
             self.report_panel.configure(height=150)
-            if self.report_notebook.select() == str(self.outlook_analysis_tab):
+            if self.report_notebook.select() is self.outlook_analysis_tab:
                 self.report_notebook.select(0)
         if self.map_mode != DWD_WARNING_MAP:
             self._warning_click_request_id += 1
@@ -4401,9 +4213,8 @@ class StormRadarApp:
     def _schedule_warning_refresh(self) -> None:
         if self._closed or self.map_mode != DWD_WARNING_MAP:
             return
-        widget = self.map_canvas.get_tk_widget()
-        canvas_width = widget.winfo_width()
-        canvas_height = widget.winfo_height()
+        canvas_width = self.map_canvas.width()
+        canvas_height = self.map_canvas.height()
         if canvas_width <= 1 or canvas_height <= 1:
             return
         width = min(max(canvas_width, 640), 1200)
@@ -4423,29 +4234,27 @@ class StormRadarApp:
     def file_report_button(self) -> None:
         cell = self.selected_cell
         if not isinstance(cell, StormCell):
-            messagebox.showinfo(
+            QMessageBox.information(
+                self.root,
                 "Select a storm cell",
                 "Select a KONRAD3D storm cell before filing a report.",
-                parent=self.root,
             )
             return
         if self.auth_user is None or self.auth_user.username is None:
-            messagebox.showinfo(
+            QMessageBox.information(
+                self.root,
                 "Set a reporter username",
                 "Set your username once to file a community storm report.",
-                parent=self.root,
             )
             self._open_auth_dialog()
             return
 
-        dialog = tk.Toplevel(self.root)
-        dialog.title(f"Report · {cell.identifier}")
-        dialog.transient(self.root)
-        dialog.geometry("440x300")
-        dialog.grab_set()
-        frame = ttk.Frame(dialog, padding=12)
+        dialog = qt.Dialog(self.root)
+        dialog.setWindowTitle(f"Report · {cell.identifier}")
+        dialog.resize(440, 300)
+        frame = qt.Frame(dialog, padding=12)
         frame.pack(fill="both", expand=True)
-        ttk.Label(
+        qt.Label(
             frame,
             text=(
                 f"Storm cell {cell.identifier} · "
@@ -4453,10 +4262,10 @@ class StormRadarApp:
             ),
             wraplength=410,
         ).pack(anchor="w", pady=(0, 8))
-        report_text = tk.Text(frame, wrap="word", height=8)
+        report_text = qt.Text(frame, wrap="word", height=8)
         report_text.pack(fill="both", expand=True)
-        status_text = tk.StringVar(value="Describe what you observed (up to 2000 characters).")
-        ttk.Label(frame, textvariable=status_text, wraplength=410).pack(
+        status_text = qt.StringVar(value="Describe what you observed (up to 2000 characters).")
+        qt.Label(frame, textvariable=status_text, wraplength=410).pack(
             anchor="w",
             pady=(6, 4),
         )
@@ -4472,14 +4281,15 @@ class StormRadarApp:
             ),
         )
         submit_button.pack(anchor="e", pady=(4, 0))
+        dialog.grab_set()
 
     def _submit_report(
         self,
         cell: StormCell,
         report: str,
-        dialog: tk.Toplevel,
+        dialog: qt.Dialog,
         submit_button: AppButton,
-        status_text: tk.StringVar,
+        status_text: qt.StringVar,
     ) -> None:
         report = report.strip()
         if not report or len(report) > 2000:
@@ -4509,9 +4319,9 @@ class StormRadarApp:
         self,
         cell: StormCell,
         report: str,
-        dialog: tk.Toplevel,
+        dialog: qt.Dialog,
         submit_button: AppButton,
-        status_text: tk.StringVar,
+        status_text: qt.StringVar,
     ) -> None:
         client = self.supabase
         if client is None:
@@ -4528,13 +4338,14 @@ class StormRadarApp:
             self.status.set(f"Report submission failed: {type(error).__name__}: {error}")
             self._sync_auth_state()
             submit_button.configure(state="normal")
-            dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
+            dialog.protocol("WM_DELETE_WINDOW", dialog.close)
             return
 
         self.status.set("Community storm report submitted.")
         if dialog.winfo_exists():
             dialog.grab_release()
-            dialog.destroy()
+            dialog.protocol("WM_DELETE_WINDOW", dialog.close)
+            dialog.close()
         try:
             self.community_reports = await self.loop.run_in_executor(
                 self.executor,
@@ -4757,12 +4568,12 @@ class StormRadarApp:
                 f"Track points: {track_points}"
             )
         self.cell_detail.set("\n".join(details))
-        self.cell_list.selection_clear(0, tk.END)
+        self.cell_list.selection_clear(0, qt.END)
         self.cell_list.selection_set(index)
         self._refresh_auth_controls()
         self._draw_map()
 
-    def _on_cell_list_select(self, event: tk.Event[tk.Misc]) -> None:
+    def _on_cell_list_select(self, event: Any) -> None:
         if event.widget is self.cell_list:
             selected = self.cell_list.curselection()
             if selected:
@@ -4777,10 +4588,10 @@ class StormRadarApp:
             if report.strip()
         ]
         self.report_text.configure(state="normal")
-        self.report_text.delete("1.0", tk.END)
+        self.report_text.delete("1.0", qt.END)
         if reports:
             self.report_text.insert("1.0", "\n\n".join(reports))
-            self.report_text.see(tk.END)
+            self.report_text.see(qt.END)
         self.report_text.configure(state="disabled")
 
     def _toggle_measurement(self) -> None:
@@ -5110,17 +4921,17 @@ class StormRadarApp:
             latitude = float(self.latitude_input.get())
             longitude = float(self.longitude_input.get())
         except ValueError:
-            messagebox.showerror(
+            QMessageBox.critical(
+                self.root,
                 "Invalid coordinates",
                 "Enter a numeric latitude and longitude.",
-                parent=self.root,
             )
             return
         if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
-            messagebox.showerror(
+            QMessageBox.critical(
+                self.root,
                 "Invalid coordinates",
                 "Latitude must be between -90 and 90; longitude between -180 and 180.",
-                parent=self.root,
             )
             return
         self.location = LocationFix(latitude, longitude, 0)
@@ -5132,13 +4943,14 @@ class StormRadarApp:
     def enable_location(self) -> None:
         if self._tracking_task is not None and not self._tracking_task.done():
             return
-        accepted = messagebox.askyesno(
+        accepted = QMessageBox.question(
+            self.root,
             "Enable device location?",
             "StormChase will ask Windows for device-location permission and update "
             "your position as Windows reports changes. Coordinates stay on this device and "
             "are not sent to DWD. Enable tracking?",
-            parent=self.root,
-        )
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        ) == QMessageBox.StandardButton.Yes
         if accepted:
             self.location_status.set("Requesting Windows location permission…")
             self._tracking_task = self.loop.create_task(self._start_location_tracking())
@@ -5285,4 +5097,4 @@ class StormRadarApp:
         self.loop.call_soon(self.loop.stop)
         self.loop.run_forever()
         self.loop.close()
-        self.root.destroy()
+        self.root.close()
